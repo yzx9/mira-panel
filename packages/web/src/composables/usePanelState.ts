@@ -9,8 +9,7 @@
 // Contract kept from the polling version:
 //   - build id change -> full reload (hello carries it; the only reload
 //     trigger left)
-//   - fetch failure keeps the last values and only flags the navbar slot
-//     ("⚠ 连接断开" while disconnected; a reconnect self-heals)
+//   - stale data stays visible; connection loss is reported in the rail
 //   - vw/vh/dpr ride along on the subscribe message for the server's
 //     viewport diagnostics
 //   - no timers beyond the transport: countdowns advance when updates carry
@@ -57,7 +56,7 @@ function applyUpdate(s: PanelState, msg: UpdateMsg): PanelState {
     }
     case "glm:usage": {
       const p = msg.data as TopicPayloadMap["glm:usage"];
-      return { ...s, now, glm: { ...s.glm, ...health(p), usage: p.usage } };
+      return { ...s, now, glm: { ...s.glm, usageHealth: health(p), usage: p.usage } };
     }
     case "codex:rail": {
       const p = msg.data as TopicPayloadMap["codex:rail"];
@@ -98,9 +97,9 @@ function applyUpdate(s: PanelState, msg: UpdateMsg): PanelState {
 
 export function usePanelState(initial: PanelState, tab: TabId, onLocked?: (v: boolean) => void) {
   const state = shallowRef<PanelState>(initial);
-  // Transient navbar acknowledgement ("已刷新 …" / "⚠ 连接断开"). Null on the
-  // server and on the first client render, so hydration always agrees.
-  const flash = ref<string | null>(null);
+  // Both are null on the server and first client render, so hydration agrees.
+  const connectionNotice = ref<string | null>(null);
+  const refreshNotice = ref<string | null>(null);
   // Set by refresh(true), consumed by the ack that ends the forced round.
   let pendingManual = false;
 
@@ -112,10 +111,8 @@ export function usePanelState(initial: PanelState, tab: TabId, onLocked?: (v: bo
   let disposed = false;
 
   function activeStale(s: PanelState): boolean {
-    // The codex rail readout ships on every tab, so its staleness counts
-    // everywhere the way glm's rail slice already did on clock/vikunja.
-    if (tab === "clock") return s.glm.stale || s.vikunja.stale || s.codex.stale;
-    return tab === "vikunja" ? s.vikunja.stale || s.codex.stale : s.glm.stale || s.codex.stale;
+    if (s.glm.stale || s.codex.stale || s.vikunja.stale) return true;
+    return tab === "glm" && (s.glm.usageHealth.stale || s.deepseek.stale || s.tavily.stale);
   }
 
   function send(msg: unknown): void {
@@ -145,8 +142,8 @@ export function usePanelState(initial: PanelState, tab: TabId, onLocked?: (v: bo
       case "ack":
         if (pendingManual) {
           pendingManual = false;
-          if (!activeStale(state.value))
-            flash.value = "已刷新 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
+          // An upstream floor can make this a cache hit, not a new fetch.
+          refreshNotice.value = activeStale(state.value) ? "⚠ 部分数据过期" : "已检查数据";
         }
         break;
       case "locked":
@@ -176,7 +173,7 @@ export function usePanelState(initial: PanelState, tab: TabId, onLocked?: (v: bo
     ws = new WebSocket(url);
     ws.onopen = () => {
       attempts = 0;
-      flash.value = null; // clear the disconnect notice once healthy again
+      connectionNotice.value = null;
       send({
         type: "subscribe",
         tab,
@@ -191,7 +188,9 @@ export function usePanelState(initial: PanelState, tab: TabId, onLocked?: (v: bo
       // Keep serving the last good numbers; only the health slot complains.
       // No HTTP fallback by design — the socket is the panel's single
       // transport, and the ladder above keeps trying until it comes back.
-      flash.value = "⚠ 连接断开";
+      connectionNotice.value = "⚠ 连接断开";
+      pendingManual = false;
+      refreshNotice.value = null;
       scheduleReconnect();
     };
     ws.onerror = () => {
@@ -204,7 +203,11 @@ export function usePanelState(initial: PanelState, tab: TabId, onLocked?: (v: bo
   }
 
   function refresh(manual: boolean): void {
-    if (manual) pendingManual = true;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (manual) {
+      pendingManual = true;
+      refreshNotice.value = null;
+    }
     send({ type: "refresh" });
   }
 
@@ -248,5 +251,5 @@ export function usePanelState(initial: PanelState, tab: TabId, onLocked?: (v: bo
     }
   });
 
-  return { state, flash, refresh };
+  return { state, connectionNotice, refreshNotice, refresh };
 }

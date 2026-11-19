@@ -103,9 +103,8 @@
     <script type="module" src="/src/entry-client.ts"></script>
   </head>
   <body>
-    <!-- .viewport/.screen stay outside Vue: the hydrate root is #app itself, so
-     <header> and .body land as DIRECT children of the .screen grid (App.vue
-     is a two-root fragment on purpose). -->
+    <!-- #app is the .screen grid. App's rail and main are direct children;
+     fixed overlays are siblings but do not participate in the grid. -->
     <div class="viewport">
       <div id="app" class="screen"><!--app-html--></div>
     </div>

@@ -12,7 +12,10 @@ const headline = computed(() => props.codex.secondary ?? props.codex.primary);
 
 <template>
   <section class="card wide llm-card">
-    <h2>OpenAI · Codex<span v-if="codex.stale" class="tag">数据过期</span></h2>
+    <div class="source-heading">
+      <h2>OpenAI · Codex<span v-if="codex.stale" class="tag">数据过期</span></h2>
+      <span class="source-meta">更新于 {{ codex.fetchedAt }}</span>
+    </div>
 
     <template v-if="headline">
       <div class="hero-row">
@@ -50,10 +53,9 @@ const headline = computed(() => props.codex.secondary ?? props.codex.primary);
           </div>
         </div>
       </div>
-      <div class="quota-meta">
+      <div v-if="codex.creditsBalance !== null || codex.resetCredits !== null" class="quota-meta">
         <span v-if="codex.creditsBalance !== null">额外 credits {{ codex.creditsBalance }}</span>
         <span v-if="codex.resetCredits !== null">免费重置 {{ codex.resetCredits }} 次</span>
-        <span class="quota-updated">更新于 {{ codex.fetchedAt }}</span>
       </div>
     </template>
     <div v-else class="empty">额度暂不可用</div>

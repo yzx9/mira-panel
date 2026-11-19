@@ -67,6 +67,8 @@ export interface UsageSummary {
 }
 
 export interface GlmState extends Health {
+  // Top-level health describes quota; today's usage is fetched separately.
+  usageHealth: Health;
   fiveHour: QuotaPool | null;
   weekly: QuotaPool | null;
   mcp: McpQuota | null;

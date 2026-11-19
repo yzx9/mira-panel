@@ -1,5 +1,5 @@
 <script setup vapor lang="ts">
-// Rendered beside header/body in App, inside the scaled design canvas.
+// Rendered beside the rail and main in App, inside the scaled design canvas.
 // An opaque paper backdrop, focus trap and inert background make this a
 // modal without moving it to an unscaled browser top layer. Pages, not
 // scrollbars, handle long breakdowns.
@@ -19,6 +19,7 @@ const visibleRows = computed(() =>
   rows.value.slice(page.value * USAGE_DETAIL_PAGE_ROWS, (page.value + 1) * USAGE_DETAIL_PAGE_ROWS),
 );
 const title = computed(() => (props.kind === "today" ? "今日用量明细" : "MCP 本月明细"));
+const health = computed(() => (props.kind === "today" ? props.glm.usageHealth : props.glm));
 watch(pages, (n) => {
   page.value = Math.min(page.value, n - 1);
 });
@@ -29,7 +30,7 @@ onMounted(() => {
   previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const screen = dialog.value?.closest(".screen");
   background = [...(screen?.children ?? [])]
-    .filter((el): el is HTMLElement => el instanceof HTMLElement && el.matches("header, .body"))
+    .filter((el): el is HTMLElement => el instanceof HTMLElement && el.matches(".rail, main"))
     .map((element) => ({ element, inert: element.inert }));
   for (const { element } of background) element.inert = true;
   closeButton.value?.focus({ preventScroll: true });
@@ -82,7 +83,7 @@ function onBackdrop(event: MouseEvent): void {
     >
       <div class="usage-dialog-heading">
         <h2 id="usage-details-title">
-          {{ title }}<span v-if="glm.stale" class="tag">数据过期</span>
+          {{ title }}<span v-if="health.stale" class="tag">数据过期</span>
         </h2>
         <button ref="closeButton" type="button" aria-label="关闭用量明细" @click="emit('close')">
           关闭
@@ -124,7 +125,7 @@ function onBackdrop(event: MouseEvent): void {
         <div v-else class="empty">暂无明细</div>
       </div>
       <div class="usage-dialog-footer">
-        <span class="kv dim">更新于 {{ glm.fetchedAt }}</span>
+        <span class="kv dim">更新于 {{ health.fetchedAt }}</span>
         <div v-if="pages > 1" class="usage-dialog-pager" aria-label="明细分页">
           <button v-if="page > 0" type="button" @click="turnPage(-1)">上一页</button>
           <span v-else class="usage-page-pad"></span>

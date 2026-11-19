@@ -1,10 +1,8 @@
 <script setup vapor lang="ts">
-// Root component, deliberately a TWO-ROOT fragment: .screen is a grid with
-// rows `116px 1fr` and <header> / .body must be its DIRECT children — a
-// wrapper element here would become the single grid child and break layout.
-import { computed, ref, watch } from "vue";
+// The rail and main are the two in-flow roots of this fragment and must be
+// direct .screen grid children. The optional overlays are out of flow.
+import { ref, watch } from "vue";
 import type { PanelState, TabId, TaskRow, VikunjaState } from "@mira-panel/shared";
-import Navbar from "./components/Navbar.vue";
 import PinPad from "./components/PinPad.vue";
 import TabRail from "./components/TabRail.vue";
 import ClockDetail from "./components/clock/ClockDetail.vue";
@@ -28,23 +26,22 @@ const { clockNow } = useClock(props.initial.now);
 const { locked, lock, unlock, rememberTab, consumeTab } = useLock(props.locked);
 // Remote transitions (another client, lease expiry, reconnect hello) land in
 // the same reactive flag the local buttons flip — one watch owns the effects.
-const { state, flash, refresh } = usePanelState(props.initial, props.tab, (v) => {
-  locked.value = v;
-});
+const { state, refreshNotice, connectionNotice, refresh } = usePanelState(
+  props.initial,
+  props.tab,
+  (v) => {
+    locked.value = v;
+  },
+);
+const panelNotice = ref<string | null>(null);
+const taskNotice = ref<string | null>(null);
+const pinNotice = ref<string | null>(null);
+const pinPad = ref(false);
 
-// Header freshness stamp: the active tab's fetch time; the clock tab speaks
-// for both rail sources, so it shows whichever fetched later ("—" = never).
-const laterOf = (a: string, b: string): string => {
-  if (a === "—") return b;
-  if (b === "—") return a;
-  return a >= b ? a : b;
-};
-const fetchedAt = computed(() => {
-  const glm = laterOf(state.value.glm.fetchedAt, state.value.codex.fetchedAt);
-  const vk = state.value.vikunja.fetchedAt;
-  if (props.tab === "clock") return laterOf(glm, vk);
-  return props.tab === "vikunja" ? vk : glm;
-});
+function closePinPad(): void {
+  pinPad.value = false;
+  pinNotice.value = null;
+}
 
 const usageDetail = ref<UsageDetailKind | null>(null);
 function showUsageDetail(kind: UsageDetailKind): void {
@@ -61,6 +58,7 @@ watch(locked, (v) => {
     rememberTab();
     if (props.tab !== "clock") location.assign("/");
   } else {
+    closePinPad();
     refresh(true);
     const back = consumeTab();
     if (back && back !== location.pathname) location.assign(back);
@@ -71,6 +69,7 @@ watch(locked, (v) => {
 // page-reload button are the only controls that still do anything.
 function onRefreshData(): void {
   if (locked.value) return;
+  panelNotice.value = null;
   refresh(true);
 }
 
@@ -82,33 +81,39 @@ function reloadPage(): void {
   location.reload();
 }
 
-const pinPad = ref(false);
-
 function onToggleLock(): void {
+  panelNotice.value = null;
   if (locked.value) {
     pinPad.value = true;
     return;
   }
-  // Locking without a configured PIN would lock the panel out of reach —
-  // refuse with a flash instead (the server's /api/unlock 503 is the belt).
+  // Locking without a configured PIN would lock the panel out of reach.
   if (!props.pinConfigured) {
-    flash.value = "未配置解锁 PIN";
+    panelNotice.value = "未配置解锁 PIN";
     return;
   }
   void lock(); // POST first, then the watch navigates to the clock page
 }
 
+const pinRequestPending = ref(false);
 async function onPinSubmit(pin: string): Promise<void> {
-  const outcome = await unlock(pin);
-  if (outcome === "ok") {
-    pinPad.value = false; // success also navigates/refreshes via the watch
-  } else if (outcome === "unconfigured") {
-    pinPad.value = false;
-    flash.value = "未配置解锁 PIN";
-  } else if (outcome === "wrong") {
-    flash.value = "密码错误"; // pad stays open, digits already cleared
-  } else {
-    flash.value = "⚠ 请求失败";
+  if (pinRequestPending.value) return;
+  pinRequestPending.value = true;
+  pinNotice.value = null;
+  try {
+    const outcome = await unlock(pin);
+    if (outcome === "ok") {
+      closePinPad(); // success also navigates/refreshes via the watch
+    } else if (pinPad.value && locked.value) {
+      if (outcome === "unconfigured") {
+        closePinPad();
+        panelNotice.value = "未配置解锁 PIN";
+      } else {
+        pinNotice.value = outcome === "wrong" ? "密码错误" : "⚠ 请求失败";
+      }
+    }
+  } finally {
+    pinRequestPending.value = false;
   }
 }
 
@@ -127,6 +132,7 @@ async function onTaskDone(task: TaskRow): Promise<void> {
   // 403s the write route) while locked — this guard covers the gap between
   // hydration and any navigation race.
   if (locked.value) return;
+  taskNotice.value = null;
   pendingDone.value = new Set(pendingDone.value).add(task.id);
   try {
     const res = await fetch(`/api/vikunja/tasks/${task.id}/done`, {
@@ -134,7 +140,7 @@ async function onTaskDone(task: TaskRow): Promise<void> {
       headers: { "X-Panel-Write": "1" },
     });
     if (!res.ok) {
-      flash.value =
+      taskNotice.value =
         res.status === 403
           ? "⚠ 面板已锁定"
           : res.status === 502
@@ -144,9 +150,9 @@ async function onTaskDone(task: TaskRow): Promise<void> {
     }
     state.value = { ...state.value, vikunja: (await res.json()) as VikunjaState };
     const title = task.title.length > 16 ? `${task.title.slice(0, 16)}…` : task.title;
-    flash.value = `✓ 已完成 ${title}`;
+    taskNotice.value = `✓ 已完成 ${title}`;
   } catch {
-    flash.value = "⚠ 请求失败";
+    taskNotice.value = "⚠ 请求失败";
   } finally {
     const next = new Set(pendingDone.value);
     next.delete(task.id);
@@ -156,15 +162,47 @@ async function onTaskDone(task: TaskRow): Promise<void> {
 </script>
 
 <template>
-  <Navbar
-    :flash="flash"
-    :fetched-at="fetchedAt"
+  <TabRail
+    :tab="tab"
+    :glm="state.glm"
+    :codex="state.codex"
+    :vikunja="state.vikunja"
+    :clock-now="clockNow"
     :locked="locked"
+    :notice="panelNotice ?? connectionNotice ?? refreshNotice"
+    :inert="pinPad"
     @refresh-data="onRefreshData"
     @reload-page="reloadPage"
     @toggle-lock="onToggleLock"
   />
-  <PinPad v-if="pinPad" @submit="onPinSubmit" @cancel="pinPad = false" />
+  <main :class="{ 'llm-main': tab === 'glm' }" :inert="pinPad">
+    <ClockDetail v-if="tab === 'clock'" :clock-now="clockNow" />
+    <GlmDetail
+      v-else-if="tab === 'glm'"
+      :glm="state.glm"
+      :codex="state.codex"
+      :now="state.now"
+      :deepseek="state.deepseek"
+      :tavily="state.tavily"
+      @details="showUsageDetail"
+    />
+    <VikunjaDetail
+      v-else
+      :vikunja="state.vikunja"
+      :locked="locked"
+      :pending-done="pendingDone"
+      :notice="taskNotice"
+      @done="onTaskDone"
+    />
+  </main>
+  <PinPad
+    v-if="pinPad"
+    :notice="pinNotice"
+    :pending="pinRequestPending"
+    @input="pinNotice = null"
+    @submit="onPinSubmit"
+    @cancel="closePinPad"
+  />
   <UsageDetailsDialog
     v-if="usageDetail && !locked"
     :kind="usageDetail"
@@ -172,33 +210,4 @@ async function onTaskDone(task: TaskRow): Promise<void> {
     :now="state.now"
     @close="usageDetail = null"
   />
-  <div class="body">
-    <TabRail
-      :tab="tab"
-      :glm="state.glm"
-      :codex="state.codex"
-      :vikunja="state.vikunja"
-      :clock-now="clockNow"
-      :locked="locked"
-    />
-    <main :class="{ 'llm-main': tab === 'glm' }">
-      <ClockDetail v-if="tab === 'clock'" :clock-now="clockNow" />
-      <GlmDetail
-        v-else-if="tab === 'glm'"
-        :glm="state.glm"
-        :codex="state.codex"
-        :now="state.now"
-        :deepseek="state.deepseek"
-        :tavily="state.tavily"
-        @details="showUsageDetail"
-      />
-      <VikunjaDetail
-        v-else
-        :vikunja="state.vikunja"
-        :locked="locked"
-        :pending-done="pendingDone"
-        @done="onTaskDone"
-      />
-    </main>
-  </div>
 </template>

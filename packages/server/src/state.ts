@@ -32,14 +32,14 @@ export function vikunjaState(s: AnySourceState): VikunjaState {
 }
 
 function glmSlice(tab: TabId, quota: AnySourceState, usage: AnySourceState): GlmState {
+  const { usage: today, ...usageHealth } = payloadFor("glm:usage", usage);
   if (tab !== "glm") {
     // Rail-only: the quota walk happened, the usage endpoints never ran.
     const rail = payloadFor("glm:rail", quota);
-    return { ...rail, weekly: null, mcp: null, usage: null } as GlmState;
+    return { ...rail, weekly: null, mcp: null, usage: null, usageHealth };
   }
   const pools = payloadFor("glm:quota", quota);
-  const used = payloadFor("glm:usage", usage);
-  return { ...pools, usage: used.usage } as GlmState;
+  return { ...pools, usage: today, usageHealth };
 }
 
 function codexSlice(tab: TabId, c: AnySourceState): CodexState {

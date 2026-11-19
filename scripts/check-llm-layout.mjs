@@ -1,4 +1,4 @@
-// Offline browser acceptance for the fixed-canvas LLM page. Build first;
+// Offline browser acceptance for the fixed canvas, rail controls, and LLM dialogs. Build first;
 // provide PLAYWRIGHT_MODULE / CHROMIUM_BIN when using Nix's browser tooling.
 // No application server, provider login or upstream requests are involved.
 import assert from "node:assert/strict";
@@ -21,6 +21,8 @@ const state = {
   now,
   glm: {
     ...health,
+    fetchedAt: "17:58",
+    usageHealth: { ...health, fetchedAt: "17:59" },
     fiveHour: { pct: 44, resetMs: now + 2 * 3600000 },
     weekly: { pct: 62, resetMs: now + 4 * 86400000 },
     mcp: {
@@ -51,16 +53,19 @@ const state = {
   },
   vikunja: {
     ...health,
+    fetchedAt: "18:01",
     counts: { today: 0, soon: 0, overdue: 0, noDue: 0, later: 0, open: 0 },
     buckets: { today: [], soon: [], overdue: [], noDue: [], later: [] },
     truncated: false,
   },
   deepseek: {
     ...health,
+    fetchedAt: "18:02",
     balance: { available: true, currency: "CNY", total: 13.91, granted: 2.98, toppedUp: 10.92 },
   },
   tavily: {
     ...health,
+    fetchedAt: "18:03",
     usage: { plan: "Researcher", used: 645, limit: 1000, pct: 64.5, keyUsed: 480 },
   },
 };
@@ -70,7 +75,17 @@ const browser = await chromium.launch({
   args: ["--no-sandbox"],
 });
 let checks = 0;
-async function openFixture(fixture, { width = 2200, height = 1650, tab = "glm", js = true } = {}) {
+async function openFixture(
+  fixture,
+  {
+    width = 2200,
+    height = 1650,
+    tab = "glm",
+    js = true,
+    locked = false,
+    pinConfigured = true,
+  } = {},
+) {
   const context = await browser.newContext({
     viewport: { width, height },
     timezoneId: "Asia/Shanghai",
@@ -80,7 +95,12 @@ async function openFixture(fixture, { width = 2200, height = 1650, tab = "glm", 
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (msg) => {
-    if (msg.type() === "error" || /hydration|mismatch/i.test(msg.text())) errors.push(msg.text());
+    // Expected HTTP errors from mocked writes are asserted in the UI below.
+    const expectedWriteError =
+      /\/api\/(unlock|vikunja\/tasks\/\d+\/done)$/.test(msg.location().url) &&
+      /status of (403|502)\b/.test(msg.text());
+    if (!expectedWriteError && (msg.type() === "error" || /hydration|mismatch/i.test(msg.text())))
+      errors.push(msg.text());
   });
   await page.clock.setFixedTime(now);
   let acceptSubscription;
@@ -93,20 +113,24 @@ async function openFixture(fixture, { width = 2200, height = 1650, tab = "glm", 
     socket.onMessage((raw) => {
       const msg = JSON.parse(String(raw));
       if (msg.type === "subscribe") {
-        socket.send(JSON.stringify({ type: "hello", build: fixture.build, now, locked: false }));
+        socket.send(JSON.stringify({ type: "hello", build: fixture.build, now, locked }));
         acceptSubscription();
+      } else if (msg.type === "refresh") {
+        socket.send(JSON.stringify({ type: "ack" }));
       }
     });
   });
   const html = assemble(shell, {
     title: tabTitle(tab),
-    appHtml: await render(tab, fixture, false, true),
-    bootstrap: { tab, state: fixture, locked: false, pinConfigured: true },
+    appHtml: await render(tab, fixture, locked, pinConfigured),
+    bootstrap: { tab, state: fixture, locked, pinConfigured },
   });
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname.startsWith("/assets/")) {
       await route.fulfill({ path: join(client, url.pathname) });
+    } else if (url.pathname.startsWith("/api/")) {
+      await route.fulfill({ status: 501, body: "No fixture for this API route" });
     } else {
       await route.fulfill({ contentType: "text/html", body: html });
     }
@@ -125,7 +149,13 @@ async function openFixture(fixture, { width = 2200, height = 1650, tab = "glm", 
     clearTimeout(timeout);
   }
   await page.evaluate(() => document.fonts.ready);
-  return { context, page, errors, send: (msg) => connection.send(JSON.stringify(msg)) };
+  return {
+    context,
+    page,
+    errors,
+    send: (msg) => connection.send(JSON.stringify(msg)),
+    disconnect: () => connection.close(),
+  };
 }
 async function assertFits(page) {
   const result = await page.evaluate(() => {
@@ -145,7 +175,28 @@ async function assertFits(page) {
         height: el.clientHeight,
         scrollHeight: el.scrollHeight,
       }));
+    const rail = document.querySelector(".rail");
+    const footer = rail.querySelector(".rail-footer");
+    const actions = rail.querySelector(".rail-actions");
+    const rows = main.querySelector(".vk-list table");
+    const notice = main.querySelector(".vk-notice");
+    const railBox = rail.getBoundingClientRect();
+    const mainBox = main.getBoundingClientRect();
+    const actionsBox = actions.getBoundingClientRect();
     return {
+      fullHeight: mainBox.top === 0 && mainBox.bottom === railBox.bottom,
+      railFits:
+        footer.getBoundingClientRect().bottom === railBox.bottom &&
+        rail.querySelector("nav").getBoundingClientRect().bottom < actionsBox.top &&
+        [...actions.children].every((button) => {
+          const box = button.getBoundingClientRect();
+          return (
+            box.top === actionsBox.top &&
+            box.left >= actionsBox.left &&
+            box.right <= actionsBox.right + 1
+          );
+        }),
+      tasksFit: !rows || rows.getBoundingClientRect().bottom <= notice.getBoundingClientRect().top,
       mainScroll: main.scrollTop,
       mainOverflow: main.scrollHeight > main.clientHeight + 2,
       documentOverflow: document.documentElement.scrollHeight > innerHeight + 2,
@@ -159,6 +210,9 @@ async function assertFits(page) {
     };
   });
   assert.deepEqual(result, {
+    fullHeight: true,
+    railFits: true,
+    tasksFit: true,
     mainScroll: 0,
     mainOverflow: false,
     documentOverflow: false,
@@ -209,7 +263,11 @@ try {
     assert.equal(heading.nameWeight, "900");
     assert.equal(heading.windowWeight, "400");
   }
+  assert.match(await page.locator(".glm-quota-updated").innerText(), /更新于 17:58/);
+  assert.match(await page.locator(".glm-usage-updated").innerText(), /更新于 17:59/);
   assert.match(await page.locator(".llm-card").nth(1).innerText(), /更新于 18:00/);
+  assert.match(await page.locator("main .card").nth(2).innerText(), /更新于 18:02/);
+  assert.match(await page.locator("main .card").nth(3).innerText(), /更新于 18:03/);
   await screenshot(page, "llm-used-overview");
   await assertFits(page);
 
@@ -224,7 +282,10 @@ try {
       .evaluate((el) => el === document.activeElement),
     true,
   );
-  assert.equal(await page.locator(".body").evaluate((el) => el.inert), true);
+  assert.deepEqual(
+    await page.locator("#app > :is(.rail, main)").evaluateAll((els) => els.map((el) => el.inert)),
+    [true, true],
+  );
   await page.keyboard.press("Shift+Tab");
   assert.equal(
     await page
@@ -255,6 +316,8 @@ try {
     now,
     data: {
       ...health,
+      stale: true,
+      fetchedAt: "18:04",
       usage: { ...state.glm.usage, models: state.glm.usage.models.slice(0, 1), tools: [] },
     },
   });
@@ -262,16 +325,22 @@ try {
     () => document.querySelectorAll(".usage-dialog-table tbody tr").length === 1,
   );
   assert.match(await dialog.innerText(), /model-1/);
+  assert.match(await dialog.innerText(), /数据过期[\s\S]*更新于 18:04/);
+  assert.match(await page.locator(".glm-quota-updated").innerText(), /更新于 17:58/);
+  assert.doesNotMatch(await page.locator(".llm-preview").innerText(), /数据过期/);
   assert.equal(await page.locator(".usage-dialog-pager").count(), 0);
   await assertFits(page);
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "detached" });
   assert.equal(await today.evaluate((el) => el === document.activeElement), true);
-  assert.equal(await page.locator(".body").evaluate((el) => el.inert), false);
+  assert.deepEqual(
+    await page.locator("#app > :is(.rail, main)").evaluateAll((els) => els.map((el) => el.inert)),
+    [false, false],
+  );
 
   await page.getByRole("button", { name: "查看 MCP 用量明细" }).click();
   await dialog.waitFor();
-  assert.match(await dialog.innerText(), /MCP 本月明细/);
+  assert.match(await dialog.innerText(), /MCP 本月明细[\s\S]*更新于 17:58/);
   await screenshot(page, "mcp-dialog");
   await page.getByRole("button", { name: "下一页" }).click();
   await assertFits(page);
@@ -300,21 +369,112 @@ try {
     assert.deepEqual(t.errors, []);
     await t.context.close();
   }
-  for (const tab of ["clock", "vikunja"]) {
-    const t = await openFixture(state, { tab });
-    assert.equal(await t.page.locator(".llm-preview-column").count(), 2);
-    assert.deepEqual(t.errors, []);
-    await t.context.close();
-  }
+  const clock = await openFixture(state, { tab: "clock" });
+  const actionBox = (p, name) => p.getByRole("button", { name, exact: true }).boundingBox();
+  const reloadBox = await actionBox(clock.page, "刷新页面");
+  const lockBox = await actionBox(clock.page, "锁定");
+  await clock.page.getByRole("button", { name: "刷新数据" }).click();
+  await clock.page.getByText("已检查数据", { exact: true }).waitFor();
+  assert.deepEqual(await actionBox(clock.page, "刷新页面"), reloadBox);
+  assert.deepEqual(await actionBox(clock.page, "锁定"), lockBox);
+  assert.equal(await clock.page.getByText(/更新于/).count(), 0);
+  await assertFits(clock.page);
+  await screenshot(clock.page, "clock-with-refresh-status");
+  assert.deepEqual(clock.errors, []);
+  await clock.context.close();
+
+  const locked = await openFixture(state, { tab: "clock", locked: true });
+  assert.equal(await locked.page.getByRole("button", { name: "刷新数据" }).count(), 0);
+  assert.deepEqual(await actionBox(locked.page, "刷新页面"), reloadBox);
+  assert.deepEqual(await actionBox(locked.page, "解锁"), lockBox);
+  await assertFits(locked.page);
+  await screenshot(locked.page, "clock-locked");
+  await locked.page.getByRole("link", { name: /LLM 用量/ }).click();
+  assert.equal(new URL(locked.page.url()).pathname, "/");
+  await Promise.all([
+    locked.page.waitForEvent("load"),
+    locked.page.getByRole("button", { name: "刷新页面" }).click(),
+  ]);
+  await locked.page.getByRole("button", { name: "解锁" }).click();
+  const pinPad = locked.page.getByRole("dialog", { name: "输入解锁 PIN" });
+  await pinPad.waitFor();
+  assert.deepEqual(
+    await locked.page
+      .locator("#app > :is(.rail, main)")
+      .evaluateAll((els) => els.map((el) => el.inert)),
+    [true, true],
+  );
+  await locked.page.route("**/api/unlock", async (route) => {
+    assert.equal(route.request().method(), "POST");
+    await route.fulfill({ status: 403, body: "Rejected fixture" });
+  });
+  for (const digit of ["1", "2", "3", "4"])
+    await pinPad.getByRole("button", { name: digit, exact: true }).click();
+  await pinPad.getByRole("button", { name: "解锁" }).click();
+  await pinPad.getByRole("status").filter({ hasText: "密码错误" }).waitFor();
+  assert.equal(await locked.page.locator(".rail-notice").textContent(), "");
+  await assertFits(locked.page);
+  await screenshot(locked.page, "pin-error");
+  await pinPad.getByRole("button", { name: "1", exact: true }).click();
+  assert.equal(await pinPad.getByText("密码错误").count(), 0);
+  await pinPad.getByRole("button", { name: "取消" }).click();
+  await pinPad.waitFor({ state: "detached" });
+  assert.deepEqual(locked.errors, []);
+  await locked.context.close();
+
+  const tasks = structuredClone(state);
+  tasks.vikunja.buckets.today = Array.from({ length: 18 }, (_, i) => ({
+    id: i + 1,
+    title: `示例任务 ${i + 1}`,
+    project: "示例项目",
+    when: "今天 20:00",
+  }));
+  tasks.vikunja.counts.today = tasks.vikunja.counts.open = tasks.vikunja.buckets.today.length;
+  const vk = await openFixture(tasks, { tab: "vikunja" });
+  assert.equal(await vk.page.locator(".vk-strip .stat").count(), 6);
+  assert.match(await vk.page.locator(".vk-meta").innerText(), /更新于 18:01/);
+  await assertFits(vk.page);
+  await vk.page.route("**/api/vikunja/tasks/2/done", (route) => route.fulfill({ status: 502 }));
+  await vk.page.getByRole("button", { name: "完成 示例任务 2", exact: true }).click();
+  await vk.page.locator(".vk-notice").filter({ hasText: "Token 无写权限" }).waitFor();
+  const updated = structuredClone(tasks.vikunja);
+  updated.buckets.today.shift();
+  updated.counts.today--;
+  updated.counts.open--;
+  await vk.page.route("**/api/vikunja/tasks/1/done", (route) => route.fulfill({ json: updated }));
+  await vk.page.getByRole("button", { name: "完成 示例任务 1", exact: true }).click();
+  await vk.page.locator(".vk-notice").filter({ hasText: "已完成 示例任务 1" }).waitFor();
+  assert.equal(
+    await vk.page.getByRole("button", { name: "完成 示例任务 1", exact: true }).count(),
+    0,
+  );
+  await vk.disconnect();
+  await vk.page.getByText("⚠ 连接断开", { exact: true }).waitFor();
+  await vk.page.getByText("⚠ 连接断开", { exact: true }).waitFor({ state: "detached" });
+  assert.match(await vk.page.locator(".vk-notice").innerText(), /已完成 示例任务 1/);
+  await assertFits(vk.page);
+  await screenshot(vk.page, "vikunja-with-task-status");
+  assert.deepEqual(vk.errors, []);
+  await vk.context.close();
   for (const variant of ["missing", "stale", "full", "zero", "no-week", "long-names"]) {
     const s = structuredClone(state);
     if (variant === "missing") {
-      Object.assign(s.glm, { fiveHour: null, weekly: null, mcp: null, usage: null });
+      Object.assign(s.glm, {
+        fiveHour: null,
+        weekly: null,
+        mcp: null,
+        usage: null,
+        fetchedAt: "—",
+      });
+      s.glm.usageHealth.fetchedAt = "—";
+      Object.assign(s.deepseek, { balance: null, fetchedAt: "—" });
+      Object.assign(s.tavily, { usage: null, fetchedAt: "—" });
       Object.assign(s.codex, {
         primary: null,
         secondary: null,
         creditsBalance: null,
         resetCredits: null,
+        fetchedAt: "—",
       });
     } else if (variant === "stale") {
       s.glm.stale = s.codex.stale = true;
@@ -339,8 +499,10 @@ try {
       await t.page.getByRole("dialog").waitFor();
       await assertFits(t.page);
     }
-    if (variant === "missing")
+    if (variant === "missing") {
       assert.equal(await t.page.getByRole("button", { name: /查看.*明细/ }).count(), 0);
+      assert.equal(await t.page.getByText(/更新于 —/).count(), 5);
+    }
     assert.deepEqual(t.errors, []);
     await t.context.close();
   }
@@ -350,7 +512,7 @@ try {
   await assertFits(noJs.page);
   await noJs.context.close();
   console.log(
-    `LLM browser acceptance passed (${checks} layout checks; dialogs, paging, focus, scaling, SSR and missing/stale states).`,
+    `Panel browser acceptance passed (${checks} layout checks; rail, lock, PIN, tasks, dialogs, SSR and live updates).`,
   );
 } finally {
   await browser.close();

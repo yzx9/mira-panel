@@ -1,7 +1,7 @@
 <script setup vapor lang="ts">
 import type { VikunjaCounts } from "@mira-panel/shared";
 
-defineProps<{ counts: VikunjaCounts; truncated: boolean }>();
+defineProps<{ counts: VikunjaCounts; truncated: boolean; fetchedAt: string; stale: boolean }>();
 </script>
 
 <template>
@@ -28,7 +28,12 @@ defineProps<{ counts: VikunjaCounts; truncated: boolean }>();
         <span>7 天以后</span><b>{{ counts.later }}</b>
       </div>
     </div>
-    <!-- Upstream pagination ceiling hit: the numbers above are floors. -->
-    <div v-if="truncated" class="more">已达分页上限，各计数可能偏少</div>
+    <div class="vk-meta">
+      <!-- Upstream pagination ceiling hit: the numbers above are floors. -->
+      <span v-if="truncated" class="source-meta">已达分页上限，各计数可能偏少</span>
+      <span class="source-meta">
+        <template v-if="stale">⚠ 数据过期 ・ </template>更新于 {{ fetchedAt }}
+      </span>
+    </div>
   </section>
 </template>

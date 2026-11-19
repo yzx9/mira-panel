@@ -17,6 +17,7 @@ const props = defineProps<{
   buckets: NonNullable<VikunjaState["buckets"]>;
   locked: boolean;
   pendingDone: ReadonlySet<number>;
+  notice: string | null;
 }>();
 const emit = defineEmits<{ done: [task: TaskRow] }>();
 
@@ -88,6 +89,7 @@ function turn(delta: number): void {
         </template>
       </tbody>
     </table>
+    <p class="vk-notice" role="status">{{ notice }}</p>
     <nav class="pager" aria-label="翻页">
       <!-- Boundary buttons hide but leave a same-size pad behind: the
            indicator stays pinned mid-column and the layout never shifts. -->

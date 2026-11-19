@@ -18,43 +18,45 @@ const resetIn = computed(() => resetInText(nextMonthStart(props.now), props.now)
 </script>
 
 <template>
-  <section v-if="usage" class="card">
-    <h2>
-      Tavily 积分
-      <span class="tag">{{ usage.plan || "本月" }}</span>
-    </h2>
-    <div class="big">
-      <span>{{ fmtInt(usage.used) }}</span
-      ><span v-if="usage.limit != null" class="small"> / {{ fmtInt(usage.limit) }}</span>
+  <section class="card">
+    <div class="source-heading">
+      <h2>
+        Tavily 积分
+        <span v-if="usage" class="tag">{{ usage.plan || "本月" }}</span>
+      </h2>
+      <span class="source-meta">
+        <template v-if="tv.stale">⚠ 数据过期 ・ </template>更新于 {{ tv.fetchedAt }}
+      </span>
     </div>
-    <Bar v-if="usage.pct != null" :pct="usage.pct" />
-    <table class="rows">
-      <!-- Explicit tbody: bare static <tr>s get an implicit tbody from the
+    <template v-if="usage">
+      <div class="big">
+        <span>{{ fmtInt(usage.used) }}</span
+        ><span v-if="usage.limit != null" class="small"> / {{ fmtInt(usage.limit) }}</span>
+      </div>
+      <Bar v-if="usage.pct != null" :pct="usage.pct" />
+      <table class="rows">
+        <!-- Explicit tbody: bare static <tr>s get an implicit tbody from the
            HTML parser, which vapor hydration then mis-claims. -->
-      <tbody>
-        <tr v-if="usage.limit != null">
-          <td>剩余积分</td>
-          <td class="num">{{ fmtInt(remain ?? 0) }}</td>
-        </tr>
-        <tr v-if="usage.keyUsed != null">
-          <td>本 key 已用</td>
-          <td class="num">{{ fmtInt(usage.keyUsed) }}</td>
-        </tr>
-      </tbody>
-    </table>
-    <div class="kv">
-      <template v-if="usage.pct != null"
-        >已用 <b>{{ usage.pct }}</b
-        >% ・
-      </template>
-      <b>{{ resetIn }}</b>
-    </div>
-    <div v-if="tv.stale" class="kv dim">⚠ 数据陈旧 ・ 更新于 {{ tv.fetchedAt }}</div>
-  </section>
-
-  <section v-else class="card">
-    <h2>Tavily 积分</h2>
-    <div class="empty">
+        <tbody>
+          <tr v-if="usage.limit != null">
+            <td>剩余积分</td>
+            <td class="num">{{ fmtInt(remain ?? 0) }}</td>
+          </tr>
+          <tr v-if="usage.keyUsed != null">
+            <td>本 key 已用</td>
+            <td class="num">{{ fmtInt(usage.keyUsed) }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="kv">
+        <template v-if="usage.pct != null"
+          >已用 <b>{{ usage.pct }}</b
+          >% ・
+        </template>
+        <b>{{ resetIn }}</b>
+      </div>
+    </template>
+    <div v-else class="empty">
       {{ tv.ok ? "暂无用量数据" : `取数失败：${tv.error ?? "未知错误"}` }}
     </div>
   </section>

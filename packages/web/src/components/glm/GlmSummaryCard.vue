@@ -13,7 +13,10 @@ const emit = defineEmits<{ details: [kind: UsageDetailKind] }>();
 
 <template>
   <section class="card wide llm-card">
-    <h2>GLM 用量<span v-if="glm.stale" class="tag">数据过期</span></h2>
+    <div class="source-heading">
+      <h2>GLM 用量<span v-if="glm.stale" class="tag">额度过期</span></h2>
+      <span class="source-meta glm-quota-updated">额度更新于 {{ glm.fetchedAt }}</span>
+    </div>
 
     <div class="hero-row">
       <div v-if="glm.fiveHour" class="hero-num">
@@ -53,6 +56,10 @@ const emit = defineEmits<{ details: [kind: UsageDetailKind] }>();
           </button>
         </div>
         <div class="duo-num">{{ glm.usage ? fmtTokens(glm.usage.tokens) : "—" }}</div>
+        <div class="source-meta glm-usage-updated">
+          <template v-if="glm.usageHealth.stale">⚠ 数据过期 ・ </template>更新于
+          {{ glm.usageHealth.fetchedAt }}
+        </div>
       </div>
       <div class="duo-cell">
         <div class="duo-label">

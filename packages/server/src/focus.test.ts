@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { CurrentTask } from "@mira-panel/shared";
+import { focusReadout, type CurrentTask } from "@mira-panel/shared";
 import { TaskApiError } from "./data/superProductivity.ts";
 import { createFocus } from "./focus.ts";
 
@@ -82,6 +82,50 @@ function fixture(store?: Awaited<ReturnType<typeof openFocusStore>>) {
     },
   };
 }
+
+test("an active desktop task starts a local clock once, without restarting the SP timer", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "mira-adopt-focus-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = defaultFocusFile(dir);
+  const first = fixture(await openFocusStore(file));
+  first.at(10);
+  const tracker = async () => ({ id: "sp-task", title: "Already tracking" });
+  await first.focus.adoptActiveRound(tracker);
+  const start = first.focus.snapshot();
+  assert.deepEqual(start, { phase: "work", startedAt: 10 * 60_000, endsAt: 35 * 60_000 });
+  first.at(15);
+  await first.focus.adoptActiveRound(tracker);
+  assert.deepEqual(first.focus.snapshot(), start);
+  assert.deepEqual(first.calls(), { starts: 0, stops: 0, done: 0 });
+  const restarted = fixture(await openFocusStore(file));
+  restarted.at(15);
+  await restarted.focus.adoptActiveRound(tracker);
+  assert.equal(focusReadout(restarted.focus.snapshot(), 15 * 60_000).elapsed, 5);
+  assert.deepEqual(restarted.calls(), { starts: 0, stops: 0, done: 0 });
+});
+
+test("a tracker observation cannot start a round while locked or after a conflicting pause", async () => {
+  const f = fixture();
+  f.lock();
+  let reads = 0;
+  await f.focus.adoptActiveRound(async () => {
+    reads++;
+    return null;
+  });
+  assert.equal(reads, 0);
+  f.unlock();
+  let report!: (task: CurrentTask) => void;
+  const adoption = f.focus.adoptActiveRound(
+    () =>
+      new Promise((resolve) => {
+        report = resolve;
+      }),
+  );
+  assert.equal(await f.focus.execute({ kind: "pause" }), "ok");
+  report({ id: "old-task", title: "Stale observation" });
+  await adoption;
+  assert.equal(f.focus.snapshot().phase, "break");
+});
 
 test("XDG snapshots restore work and break across restart without SP writes", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "mira-focus-"));

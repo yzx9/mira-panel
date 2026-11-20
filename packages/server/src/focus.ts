@@ -41,6 +41,7 @@ export function createFocus(deps: FocusDeps) {
   let state: FocusSnapshot = deps.store?.initial ?? IDLE_FOCUS;
   let saved = state;
   let pending: { key: string; result: Promise<ActionResult> } | undefined;
+  let operationVersion = 0;
   let away: { startedAt: number } | undefined;
 
   function update(next: FocusSnapshot) {
@@ -48,11 +49,17 @@ export function createFocus(deps: FocusDeps) {
     deps.publish();
   }
 
-  function set(phase: FocusState["phase"], duration?: number) {
+  function set(phase: FocusState["phase"], duration?: number, publish = true) {
     // The target is display-only: neither it nor a refresh may change SP tracking.
     const startedAt = duration === undefined ? null : now();
     const endsAt = startedAt === null ? null : startedAt + duration!;
-    update({ ...state, phase, startedAt, endsAt });
+    const next = { ...state, phase, startedAt, endsAt };
+    if (publish) update(next);
+    else state = next;
+  }
+
+  function canAdoptActiveRound(): boolean {
+    return !deps.locked() && !away && !pending && state.phase !== "work";
   }
 
   async function save(): Promise<boolean> {
@@ -69,6 +76,7 @@ export function createFocus(deps: FocusDeps) {
   }
 
   function run(key: string, operation: () => Promise<ActionResult>): Promise<ActionResult> {
+    operationVersion++;
     const result = Promise.resolve(pending?.result)
       .then(operation, operation)
       .then(async (outcome): Promise<ActionResult> => {
@@ -149,6 +157,21 @@ export function createFocus(deps: FocusDeps) {
     snapshot(): FocusState {
       const { reviews, ...clock } = state;
       return reviews?.length ? { ...clock, review: reviews[0] } : clock;
+    },
+    async adoptActiveRound(readTracker: () => Promise<CurrentTask | null>): Promise<void> {
+      if (!canAdoptActiveRound()) return;
+      const version = operationVersion;
+      const active = await readTracker();
+      // Don't apply an observation across an explicit pause, start or lock.
+      if (!active || version !== operationVersion || !canAdoptActiveRound()) return;
+      await run("adopt", async () => {
+        if (deps.locked()) return "locked";
+        // SP provides no session start timestamp. Start the local clock at
+        // observation, not at an invented time based on cumulative task totals.
+        // The focus source reading this snapshot will broadcast the update.
+        set("work", deps.workMs ?? FOCUS_WORK_MS, false);
+        return "ok";
+      });
     },
     execute(action: TaskAction): Promise<ActionResult> {
       if (deps.locked()) return Promise.resolve("locked");

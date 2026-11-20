@@ -5,11 +5,20 @@
 // force-refresh path.
 
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
 import type { ServerMsg } from "@mira-panel/shared";
 
-import { createHub, type SourceDef, type SourceName } from "./hub.ts";
+import {
+  createHub,
+  createPanelServices,
+  payloadFor,
+  type SourceDef,
+  type SourceName,
+} from "./hub.ts";
 import { stateFor } from "./state.ts";
 
 interface FakeConn {
@@ -152,6 +161,34 @@ test("subscribe answers hello, then pushes the declared topics only", async () =
 
   // The usage endpoints never ran — clock does not declare them.
   handle.close();
+});
+
+test("the first focus read after boot picks up a live SP task without a task write", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "mira-focus-hub-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let reads = 0;
+  const noWrites = async () => {
+    assert.fail("Reading focus must not write to Super Productivity");
+  };
+  const { hub } = await createPanelServices("test", fakeLock(false), {
+    focusFile: join(dir, "focus.json"),
+    api: {
+      list: async () => ({ count: 0, rows: [] }),
+      async current() {
+        reads++;
+        return { id: "external", title: "SP task" };
+      },
+      start: noWrites,
+      stop: noWrites,
+      done: noWrites,
+    },
+  });
+  const result = payloadFor("today:focus-rail", await hub.get("focus"));
+  assert.equal(result.phase, "work");
+  assert.ok(result.startedAt !== null);
+  assert.equal(reads, 1);
+  assert.deepEqual(payloadFor("today:focus", await hub.forceRefresh("focus")), result);
+  assert.equal(reads, 1);
 });
 
 test("focus is private while locked and only Today receives the review task title", async (t) => {

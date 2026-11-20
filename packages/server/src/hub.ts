@@ -34,7 +34,7 @@ import { fetchDeepSeekBalance } from "./data/deepseek.ts";
 import { fetchCodexLimits, type CodexBody } from "./data/codex.ts";
 import { fetchTavilyUsage } from "./data/tavily.ts";
 import { fetchGlmQuota, fetchGlmUsage, type GlmQuotaBody, type UsageRaw } from "./data/usage.ts";
-import { taskApi, type TodayBody } from "./data/superProductivity.ts";
+import { taskApi, type TaskApi, type TodayBody } from "./data/superProductivity.ts";
 import { createFocus, IDLE_FOCUS } from "./focus.ts";
 import { openFocusStore } from "./focusStore.ts";
 import type { LockView } from "./lock.ts";
@@ -271,11 +271,11 @@ export function createHub(
     const now = Date.now();
     for (const conn of conns) conn.send({ type: "locked", locked: lockedNow, now });
     const focus = runs.focus;
-    // The timer may have changed while focus updates were suppressed. Replay
-    // the cached snapshot even when the freshness floor would skip a fetch.
+    // Replay cached focus immediately, then reconcile active tracking after
+    // unlock even if the local focus cache is still within its floor.
     if (!lockedNow && focus.subs.size) {
       if (focus.last) broadcastState("focus", focus.last);
-      else void tick(focus);
+      void tick(focus);
     }
     for (const name of Object.keys(runs) as SourceName[]) arm(runs[name]);
   });
@@ -498,10 +498,14 @@ const MIN = 60_000;
  *   codex — 5min / 15min locked: the rate-limit windows roll slowly and each
  *   fetch spawns one stdio app-server round; the 1min floor keeps refresh
  *   bursts from respawning the CLI process back-to-back */
-export async function createPanelServices(build: string, lockView: LockView) {
+export async function createPanelServices(
+  build: string,
+  lockView: LockView,
+  { api = taskApi, focusFile }: { api?: TaskApi; focusFile?: string } = {},
+) {
   const focus = createFocus({
-    store: await openFocusStore(),
-    api: taskApi,
+    store: await openFocusStore(focusFile),
+    api,
     lastCurrent: () => (hub.peek("tracker")?.payload as CurrentTask | null) ?? null,
     async readCurrent() {
       const tracker = payloadFor("today:tracker", await hub.forceRefresh("tracker"));
@@ -554,19 +558,27 @@ export async function createPanelServices(build: string, lockView: LockView) {
       today: {
         intervalMs: MIN,
         lockedIntervalMs: 10 * MIN,
-        fetch: taskApi.list,
+        fetch: api.list,
         empty: () => ({ count: null, rows: null }),
       },
       tracker: {
         intervalMs: 15_000,
         lockedIntervalMs: 10 * MIN,
-        fetch: taskApi.current,
+        fetch: api.current,
         empty: () => null,
       },
       focus: {
         intervalMs: MIN,
         lockedIntervalMs: 10 * MIN,
-        fetch: async () => focus.snapshot(),
+        async fetch() {
+          // Also runs for the unlocked rail; the tracker poll is still
+          // floor-gated, and task details never reach the rail projection.
+          await focus.adoptActiveRound(async () => {
+            const tracker = payloadFor("today:tracker", await hub.get("tracker"));
+            return tracker.ok && !tracker.stale ? tracker.current : null;
+          });
+          return focus.snapshot();
+        },
         empty: () => IDLE_FOCUS,
       },
       deepseek: {

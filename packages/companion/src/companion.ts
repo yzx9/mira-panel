@@ -5,7 +5,7 @@
 // data update, never a blocker: the unlock notification fires the instant
 // the transition arrives).
 //
-// Subscribes as the clock tab (glm:rail + vikunja:counts): exactly the
+// Subscribes as the clock tab (glm:rail + today:counts): exactly the
 // slices a notification summary needs, nothing heavier.
 //
 // PRESENCE: when PANEL_SCREEN_HELPER (the compiled screen-watch.swift) and
@@ -34,7 +34,7 @@ import { spawn } from "node:child_process";
 // Relative on purpose: the flake's launchd agent runs this file straight off
 // the store path, where no workspace node_modules exists to resolve the
 // "@mira-panel/shared" specifier (observed: ERR_MODULE_NOT_FOUND crash loop).
-import type { GlmRailPayload, ServerMsg, VikunjaCountsPayload } from "../../shared/src/index.ts";
+import type { GlmRailPayload, ServerMsg, TopicPayloadMap } from "../../shared/src/index.ts";
 import {
   PRESENCE_RENEW_MS,
   RECONNECT_MAX_MS,
@@ -273,8 +273,8 @@ function connect(): void {
       case "update":
         if (msg.topic === "glm:rail")
           fiveHourPct = (msg.data as GlmRailPayload).fiveHour?.pct ?? null;
-        if (msg.topic === "vikunja:counts")
-          todayCount = (msg.data as VikunjaCountsPayload).counts?.today ?? null;
+        if (msg.topic === "today:counts")
+          todayCount = (msg.data as TopicPayloadMap["today:counts"]).count ?? null;
         break;
       default:
         break; // hello/ping/ack feed the watchdog by arriving at all

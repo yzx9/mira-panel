@@ -6,10 +6,10 @@
 //
 // Bootstrap is tab-aware since the subscription refactor: a page embeds
 // exactly the slices its tab declares (TOPICS_FOR_TAB), so the clock page
-// no longer waits for (or carries) the Vikunja buckets, the DeepSeek
+// no longer waits for (or carries) the Today rows, the DeepSeek
 // balance or the Tavily credits.
 
-import type { CodexState, GlmState, PanelState, TabId, VikunjaState } from "@mira-panel/shared";
+import type { CodexState, GlmState, PanelState, TabId } from "@mira-panel/shared";
 
 import { payloadFor, type AnySourceState, type Hub, type SourceName } from "./hub.ts";
 
@@ -24,12 +24,6 @@ const NEVER: AnySourceState = {
   fetchedDate: "",
   payload: null,
 };
-
-/** The /vikunja view-model, exported for the write route: it answers with
- *  this same shape after a completion. */
-export function vikunjaState(s: AnySourceState): VikunjaState {
-  return payloadFor("vikunja:full", s) as VikunjaState;
-}
 
 function glmSlice(tab: TabId, quota: AnySourceState, usage: AnySourceState): GlmState {
   const { usage: today, ...usageHealth } = payloadFor("glm:usage", usage);
@@ -66,8 +60,12 @@ export async function stateFor(hub: Hub, tab: TabId, build: string): Promise<Pan
   const reads: Partial<Record<SourceName, Promise<AnySourceState>>> = {
     "glm-quota": hub.get("glm-quota"),
     codex: hub.get("codex"), // every tab's rail carries the OpenAI weekly readout
-    vikunja: hub.get("vikunja"),
+    today: hub.get("today"),
   };
+  if (tab === "today") {
+    reads.tracker = hub.get("tracker");
+    reads.focus = hub.get("focus");
+  }
   if (tab === "glm") {
     reads["glm-usage"] = hub.get("glm-usage");
     reads.deepseek = hub.get("deepseek");
@@ -80,13 +78,17 @@ export async function stateFor(hub: Hub, tab: TabId, build: string): Promise<Pan
     }),
   );
 
-  const vkTopic = tab === "vikunja" ? "vikunja:full" : "vikunja:counts";
   return {
     build,
     now: Date.now(),
     glm: glmSlice(tab, s["glm-quota"]!, s["glm-usage"] ?? NEVER),
     codex: codexSlice(tab, s.codex!),
-    vikunja: payloadFor(vkTopic, s.vikunja!) as VikunjaState,
+    today:
+      tab === "today"
+        ? payloadFor("today:full", s.today!)
+        : { ...payloadFor("today:counts", s.today!), rows: null },
+    tracker: payloadFor("today:tracker", s.tracker ?? NEVER),
+    focus: payloadFor("today:focus", s.focus ?? NEVER),
     deepseek: payloadFor(
       "deepseek",
       s.deepseek ?? hub.peek("deepseek") ?? NEVER,

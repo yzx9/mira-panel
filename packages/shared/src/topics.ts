@@ -4,7 +4,7 @@
 // actually renders, the hub fetches exactly the upstream sources behind
 // those topics at each source's own cadence, and nothing else is fetched
 // or sent. Topics are finer than sources on purpose — the clock tab's rail
-// needs only the GLM 5-hour pool and the Vikunja counts, so the quota walk
+// needs only the GLM 5-hour pool and the Today count, so the quota walk
 // happens but the model/tool usage endpoints are never called, and the
 // payload is a few dozen bytes instead of the full slices.
 
@@ -18,8 +18,9 @@ import type {
   TabId,
   TavilyState,
   UsageSummary,
-  VikunjaCounts,
-  VikunjaState,
+  TodayState,
+  TrackerState,
+  FocusState,
 } from "./types.ts";
 
 export type TopicId =
@@ -28,17 +29,19 @@ export type TopicId =
   | "glm:usage" // today's model/tool usage (GLM tab only)
   | "codex:full" // subscription rate-limit windows (LLM tab card)
   | "codex:rail" // weekly window only — the rail preview on other tabs
-  | "vikunja:full" // counts + every bucket row (Vikunja tab)
-  | "vikunja:counts" // counts only — the rail preview on other tabs
+  | "today:full" // count + hand-ordered rows
+  | "today:counts" // count only — the rail preview on other tabs
+  | "today:tracker"
+  | "today:focus"
   | "deepseek" // balance card (GLM tab)
   | "tavily"; // credits card (GLM tab)
 
 /** What each tab declares on connect. Static for a page's lifetime — a tab
  *  switch is a full navigation, so the set never changes mid-connection. */
 export const TOPICS_FOR_TAB: Record<TabId, readonly TopicId[]> = {
-  clock: ["glm:rail", "codex:rail", "vikunja:counts"],
-  glm: ["glm:quota", "glm:usage", "codex:full", "vikunja:counts", "deepseek", "tavily"],
-  vikunja: ["glm:rail", "codex:rail", "vikunja:full"],
+  clock: ["glm:rail", "codex:rail", "today:counts"],
+  glm: ["glm:quota", "glm:usage", "codex:full", "today:counts", "deepseek", "tavily"],
+  today: ["glm:rail", "codex:rail", "today:full", "today:tracker", "today:focus"],
 };
 
 // ------------------------------------------------------------ payloads
@@ -64,20 +67,16 @@ export interface CodexRailPayload extends Health {
   secondary: CodexWindow | null;
 }
 
-export interface VikunjaCountsPayload extends Health {
-  counts: VikunjaCounts | null;
-  truncated: boolean;
-  buckets: null;
-}
-
 export interface TopicPayloadMap {
   "glm:quota": GlmQuotaPayload;
   "glm:rail": GlmRailPayload;
   "glm:usage": GlmUsagePayload;
   "codex:full": CodexState;
   "codex:rail": CodexRailPayload;
-  "vikunja:full": VikunjaState;
-  "vikunja:counts": VikunjaCountsPayload;
+  "today:full": TodayState;
+  "today:tracker": TrackerState;
+  "today:focus": FocusState;
+  "today:counts": Omit<TodayState, "rows">;
   deepseek: DeepSeekState;
   tavily: TavilyState;
 }

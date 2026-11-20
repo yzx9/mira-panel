@@ -3,7 +3,7 @@
 // client never fetches or normalises anything itself — it only renders this
 // shape, which is what keeps SSR output and WS-update patches identical.
 
-export type TabId = "clock" | "glm" | "vikunja";
+export type TabId = "clock" | "glm" | "today";
 
 export interface PanelState {
   /** Server build id; the client reloads itself when it changes. */
@@ -13,7 +13,9 @@ export interface PanelState {
   now: number;
   glm: GlmState;
   codex: CodexState;
-  vikunja: VikunjaState;
+  today: TodayState;
+  tracker: TrackerState;
+  focus: FocusState;
   deepseek: DeepSeekState;
   tavily: TavilyState;
 }
@@ -106,37 +108,31 @@ export interface CodexState extends Health {
 
 /** One visible task row. `when` is the server-formatted due label
  *  ("今天 14:30" / "明天 09:00" / "10-20 08:00", "" when no due date). */
-export interface TaskRow {
-  id: number;
+export interface CurrentTask {
+  id: string;
   title: string;
-  project: string;
+  parentId?: string;
+}
+
+export interface TodayTask extends CurrentTask {
+  depth: number;
+  scheduledAt: number | null;
   when: string;
 }
 
-export interface VikunjaCounts {
-  today: number;
-  soon: number;
-  overdue: number;
-  noDue: number;
-  later: number;
-  open: number;
+export interface TodayState extends Health {
+  count: number | null;
+  rows: TodayTask[] | null;
 }
 
-export interface VikunjaState extends Health {
-  /** null when no fetch ever succeeded (panel shows the failure card). */
-  counts: VikunjaCounts | null;
-  /** Full row list per bucket — nothing is truncated server-side; the
-   *  client's task card pages through them locally. */
-  buckets: {
-    today: TaskRow[];
-    soon: TaskRow[];
-    overdue: TaskRow[];
-    noDue: TaskRow[];
-    later: TaskRow[];
-  } | null;
-  /** True when the upstream paged fetch hit MAX_PAGES: every count and
-   *  bucket below is a floor, not the whole truth. */
-  truncated: boolean;
+export interface TrackerState extends Health {
+  current: CurrentTask | null;
+}
+
+export interface FocusState {
+  phase: "idle" | "work" | "break" | "uncertain";
+  startedAt: number | null;
+  endsAt: number | null;
 }
 
 export interface DeepSeekBalance {

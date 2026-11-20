@@ -43,7 +43,9 @@ function defs(counter: Counter, bodies: Bodies = {}, intervalMs = 15, lockedInte
     "glm-quota": def("glm-quota"),
     "glm-usage": def("glm-usage"),
     codex: def("codex"),
-    vikunja: def("vikunja"),
+    today: def("today"),
+    tracker: def("tracker"),
+    focus: def("focus"),
     deepseek: def("deepseek"),
     tavily: def("tavily"),
   } satisfies Record<SourceName, SourceDef<unknown>>;
@@ -115,12 +117,12 @@ test("subscribe answers hello, then pushes the declared topics only", async () =
   const hello = conn.sent.find((m) => m.type === "hello");
   assert.ok(hello && hello.type === "hello" && hello.build === "b1");
 
-  // Clock declares glm:rail + codex:rail + vikunja:counts — never glm:usage,
+  // Clock declares glm:rail + codex:rail + today:counts — never glm:usage,
   // codex:full, deepseek, tavily.
   assert.deepEqual([...new Set(updatesOf(conn).map((m) => m.topic))].sort(), [
     "codex:rail",
     "glm:rail",
-    "vikunja:counts",
+    "today:counts",
   ]);
 
   // Rail payload is the slim slice: fiveHour mapped to {pct, resetMs}, no level.
@@ -130,10 +132,10 @@ test("subscribe answers hello, then pushes the declared topics only", async () =
     ok: true,
     stale: false,
     error: null,
-    fetchedAt: rail.data.fetchedAt,
+    fetchedAt: "fetchedAt" in rail.data ? rail.data.fetchedAt : undefined,
     fiveHour: { pct: 7, resetMs: 1234 },
   });
-  assert.ok(rail.data.fetchedAt !== "—");
+  assert.ok(("fetchedAt" in rail.data ? rail.data.fetchedAt : undefined) !== "—");
 
   // The codex rail slice carries the weekly window only — no plan, credits
   // or 5-hour fields ride along to the other tabs.
@@ -143,7 +145,7 @@ test("subscribe answers hello, then pushes the declared topics only", async () =
     ok: true,
     stale: false,
     error: null,
-    fetchedAt: codexRail.data.fetchedAt,
+    fetchedAt: "fetchedAt" in codexRail.data ? codexRail.data.fetchedAt : undefined,
     secondary: { usedPct: 25, windowMins: 10080, resetMs: 1793778340000 },
   });
 
@@ -177,7 +179,7 @@ test("glm tab payload carries the slim usage summary, not the hourly series", as
     ok: true,
     stale: false,
     error: null,
-    fetchedAt: usage.data.fetchedAt,
+    fetchedAt: "fetchedAt" in usage.data ? usage.data.fetchedAt : undefined,
     usage: {
       calls: 3,
       tokens: 9000,
@@ -273,7 +275,7 @@ test("forceRefresh drains the in-flight read and answers with post-write data", 
   };
   const hub = createHub("b1", {
     ...defs(counter),
-    vikunja: {
+    today: {
       intervalMs: 10_000, // no timer interference
       lockedIntervalMs: 10_000,
       fetch: async () => {
@@ -285,58 +287,54 @@ test("forceRefresh drains the in-flight read and answers with post-write data", 
           await g.promise;
         }
         generation += 1;
-        return {
-          counts: { today: generation, soon: 0, overdue: 0, noDue: 0, later: 0, open: generation },
-          buckets: null,
-          truncated: false,
-        };
+        return { count: generation, rows: null };
       },
-      empty: () => ({ counts: null, buckets: null, truncated: false }),
+      empty: () => ({ count: null, rows: null }),
     },
   });
 
   // A read is in flight (held at the gate) when the write lands.
   const g = makeGate();
   gate = g;
-  const held = hub.get("vikunja");
+  const held = hub.get("today");
   await waitFor(() => counter.fetches >= 1, 1000, "held round started");
-  const forced = hub.forceRefresh("vikunja"); // parks on the drain
+  const forced = hub.forceRefresh("today"); // parks on the drain
   g.open();
   const [heldState, forcedState] = await Promise.all([held, forced]);
 
   // Two upstream rounds ran, and the forced answer reflects the second one.
   assert.ok(counter.fetches >= 2);
-  assert.equal((heldState.payload as { counts: { today: number } }).counts.today, 1);
-  assert.ok((forcedState.payload as { counts: { today: number } }).counts.today >= 2);
+  assert.equal((heldState.payload as { count: number }).count, 1);
+  assert.ok((forcedState.payload as { count: number }).count >= 2);
 });
 
 test("a first-ever failure still reaches subscribers, flagged stale — not silence", async () => {
   const counter: Counter = { fetches: 0 };
   const hub = createHub("b1", {
     ...defs(counter),
-    vikunja: {
+    today: {
       intervalMs: 10_000,
       lockedIntervalMs: 10_000,
       fetch: async () => {
         counter.fetches += 1;
         throw new Error("down from the start");
       },
-      empty: () => ({ counts: null, buckets: null, truncated: false }),
+      empty: () => ({ count: null, rows: null }),
     },
   });
   const conn = fakeConn();
-  const handle = subscribe(conn, hub, "vikunja"); // declares glm:rail + vikunja:full
+  const handle = subscribe(conn, hub, "today"); // declares glm:rail + today:full
   await waitFor(
-    () => updatesOf(conn).some((m) => m.topic === "vikunja:full"),
+    () => updatesOf(conn).some((m) => m.topic === "today:full"),
     1000,
     "failure update",
   );
 
-  const full = updatesOf(conn).find((m) => m.topic === "vikunja:full");
-  assert.ok(full);
+  const full = updatesOf(conn).find((m) => m.topic === "today:full");
+  assert.ok(full && "rows" in full.data);
   assert.equal(full.data.ok, false);
   assert.equal(full.data.stale, true);
-  assert.deepEqual((full.data as { buckets: unknown }).buckets, null); // empty body, never zeros
+  assert.deepEqual(full.data.rows, null); // empty body, never zeros
   handle.close();
 });
 
@@ -384,18 +382,21 @@ test("hello carries the locked level so a reconnecting page self-corrects", asyn
   handle.close();
 });
 
-test("an upstream floor absorbs refresh bursts without re-fetching", async () => {
+test("an upstream floor absorbs refresh bursts without re-fetching", async (t) => {
   const counter: Counter = { fetches: 0 };
   // interval 15ms but a 300ms upstream floor on the declared sources
-  // (vikunja tab = glm:rail + codex:rail + vikunja:full): bursts inside the
+  // (Today tab reads the rail, list, current task and local timer): bursts inside the
   // floor must serve cache, the one after it may fetch.
   const made = defs(counter, {}, 15);
   made["glm-quota"].floorMs = 300;
   made.codex.floorMs = 300;
-  made.vikunja.floorMs = 300;
+  made.today.floorMs = 300;
+  made.tracker.floorMs = 300;
+  made.focus.floorMs = 300;
   const hub = createHub("b1", made);
   const conn = fakeConn();
-  const handle = subscribe(conn, hub, "vikunja");
+  const handle = subscribe(conn, hub, "today");
+  t.after(() => handle.close());
 
   await waitFor(() => counter.fetches >= 1, 1000, "first fetch");
   const at = counter.fetches;

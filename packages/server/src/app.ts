@@ -7,13 +7,14 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 
-import type { PanelState, TabId, VikunjaState } from "@mira-panel/shared";
+import type { PanelState, TabId } from "@mira-panel/shared";
 
-import { markTaskDone } from "./data/vikunja.ts";
+import { validTaskId } from "./data/superProductivity.ts";
+import type { FocusController, TaskAction } from "./focus.ts";
 import type { Hub } from "./hub.ts";
 import type { LockModule } from "./lock.ts";
 import { serveStatic, type StaticResult } from "./staticFiles.ts";
-import { stateFor, vikunjaState } from "./state.ts";
+import { stateFor } from "./state.ts";
 import type { ClientViewport } from "./viewport.ts";
 
 export type RenderPage = (
@@ -26,6 +27,7 @@ export type RenderPage = (
 export interface AppDeps {
   build: string;
   hub: Hub;
+  focus: Pick<FocusController, "execute">;
   /** Server-authoritative lock: the single seam pages, the write route and
    *  the hub cadence all read. */
   lock: LockModule;
@@ -60,40 +62,22 @@ export function createApp(deps: AppDeps): Hono {
     c.header("X-Content-Type-Options", "nosniff");
   });
 
-  // Per-task in-flight completions: a double tap shares one request (and
-  // re-marking a done task done is idempotent upstream anyway).
-  const marking = new Map<number, Promise<VikunjaState>>();
-
-  // The single deliberate write path, registered BEFORE the method guard
-  // below: Hono composes matching handlers in registration order and a route
-  // handler that answers is terminal, so this POST never reaches the guard.
-  // The X-Panel-Write header forces a CORS preflight for cross-site writers
-  // — a preflight this server never answers, which is the CSRF story.
-  app.post("/api/vikunja/tasks/:id/done", async (c) => {
+  // Register explicit write routes before the default method guard.
+  // The header forces a CORS preflight for cross-site writers; none is allowed.
+  const taskWrite = (kind: TaskAction["kind"]) => async (c: Context) => {
     if (deps.lock.isLocked()) return c.text("Panel is locked", 403);
     if (c.req.header("X-Panel-Write") !== "1") return c.text("Missing X-Panel-Write header", 400);
-    const id = Number(c.req.param("id"));
-    if (!Number.isInteger(id) || id <= 0) return c.text("Bad task id", 400);
-    const run =
-      marking.get(id) ??
-      (async () => {
-        await markTaskDone(id);
-        // Force-refresh through the hub: the answer reflects the write AND
-        // every subscriber's vikunja topic gets the same push.
-        return vikunjaState(await deps.hub.forceRefresh("vikunja"));
-      })();
-    marking.set(id, run);
-    try {
-      return c.json(await run);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.startsWith("HTTP 403"))
-        return c.text("Vikunja rejected the write — token is likely read-only", 502);
-      throw err; // -> onError -> 500 (the client flashes a generic failure)
-    } finally {
-      marking.delete(id);
-    }
-  });
+    const id = c.req.param("id");
+    if (kind !== "stop" && !validTaskId(id)) return c.text("Bad task id", 400);
+    const result = await deps.focus.execute(kind === "stop" ? { kind } : { kind, id: id! });
+    if (result === "locked") return c.text("Panel is locked", 403);
+    if (result === "busy") return c.json({ result }, 409);
+    if (result === "unavailable" || result === "uncertain") return c.json({ result }, 502);
+    return c.json({ result });
+  };
+  app.post("/api/today/tasks/:id/done", taskWrite("done"));
+  app.post("/api/today/tasks/:id/start", taskWrite("start"));
+  app.post("/api/today/stop", taskWrite("stop"));
 
   // Lock transitions, same registration position and CSRF story as the write
   // route above. lockAll is idempotent; unlockWithPin owns the failure
@@ -163,13 +147,11 @@ export function createApp(deps: AppDeps): Hono {
     // A locked panel only ever shows the clock: the data tabs redirect there,
     // so the lock holds at the URL level too, not just the rail's click guard.
     if (locked && tab !== "clock") return c.redirect("/");
+    const state = await stateFor(deps.hub, tab, deps.build);
+    // A lease can expire during the desktop round trip.
+    if (tab !== "clock" && deps.lock.isLocked()) return c.redirect("/");
     return c.html(
-      await deps.renderPage(
-        tab,
-        await stateFor(deps.hub, tab, deps.build),
-        locked,
-        deps.lock.pinConfigured(),
-      ),
+      await deps.renderPage(tab, state, deps.lock.isLocked(), deps.lock.pinConfigured()),
     );
   };
   const clockPage = page("clock");
@@ -177,13 +159,15 @@ export function createApp(deps: AppDeps): Hono {
   app.get("/clock", clockPage);
   app.get("/index.html", clockPage);
   app.get("/glm", page("glm"));
-  app.get("/vikunja", page("vikunja"));
+  app.get("/today", page("today"));
+  app.get("/vikunja", (c) => c.redirect(deps.lock.isLocked() ? "/" : "/today"));
 
   // Debug view: every source's cached state + the client viewport. The old
   // /api/state poll is gone with the poll itself — the panel's steady-state
   // transport is the /ws socket (ws.ts).
   app.get("/api/raw", (c) => {
-    return c.json({ sources: deps.hub.dump(), client: deps.clientInfo() });
+    const { today: _today, tracker: _tracker, focus: _focus, ...sources } = deps.hub.dump();
+    return c.json({ sources, client: deps.clientInfo() });
   });
 
   // Static fallback, registered last so /index.html is never served raw.

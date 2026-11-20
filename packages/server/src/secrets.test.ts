@@ -33,10 +33,10 @@ test("falls back to the file, quotes stripped, comments ignored", async () => {
   const file = await envFile([
     "# panel secrets",
     'PANEL_PIN="1234"',
-    "VIKUNJA_API_KEY=tk-from-file",
+    "SUPER_PRODUCTIVITY_TOKEN=tk-from-file",
   ]);
   assert.equal(await panelSecret("PANEL_PIN", file), "1234");
-  assert.equal(await panelSecret("VIKUNJA_API_KEY", file), "tk-from-file");
+  assert.equal(await panelSecret("SUPER_PRODUCTIVITY_TOKEN", file), "tk-from-file");
 });
 
 test("PANEL_ENV_FILE outranks the local .env (the deploy script's lever)", async () => {

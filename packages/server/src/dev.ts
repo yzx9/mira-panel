@@ -10,7 +10,7 @@ import { createServer as createViteServer } from "vite";
 
 import { createApp, type RenderPage } from "./app.ts";
 import { computeBuildId } from "./buildId.ts";
-import { createPanelHub } from "./hub.ts";
+import { createPanelServices } from "./hub.ts";
 import { createLock, defaultLeasesFile } from "./lock.ts";
 import { assemble, assertMarkers, tabTitle } from "./template.ts";
 import { lastViewport } from "./viewport.ts";
@@ -45,10 +45,11 @@ const vite = await createViteServer({
 // transition broadcast) — one instance, one source of truth. Same runtime
 // file as prod, so dev restarts keep the unlock too.
 const lock = await createLock({ file: defaultLeasesFile() });
-const hub = createPanelHub(build, lock);
+const { hub, focus } = createPanelServices(build, lock);
 const app = createApp({
   build,
   hub,
+  focus,
   lock,
   staticRoots: [join(import.meta.dirname, "../public")],
   clientInfo: lastViewport,
@@ -63,7 +64,7 @@ const app = createApp({
       bootstrap: { tab, state, locked, pinConfigured },
     });
     // Lets vite rewrite /src/* imports and inject its HMR client.
-    return vite.transformIndexHtml(tab === "vikunja" ? "/vikunja" : "/glm", html);
+    return vite.transformIndexHtml(tab === "clock" ? "/" : `/${tab}`, html);
   },
 });
 

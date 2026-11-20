@@ -317,16 +317,6 @@ h2 {
   font-size: 22px;
   white-space: nowrap;
 }
-.vk-meta {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 16px;
-}
-.vk-meta .source-meta:last-child {
-  margin-left: auto;
-}
-
 /* ------------------------------------------------------ quota summaries */
 .llm-card {
   gap: 16px;
@@ -533,87 +523,6 @@ button:active {
   color: #fff;
 }
 
-/* ------------------------------------------------------ vikunja page */
-/* One wrapper = one main grid cell spanning both columns, so the two rows
-   size as intended: the summary strip keeps its content height (auto row),
-   the task card takes everything else (1fr). Alone in its row, the wrapper
-   may carry min-height: 0 — the card-level pitfall needs two siblings.
-   Same black-gutter lattice as main, one rule between strip and list. */
-.vk {
-  grid-column: span 2;
-  display: grid;
-  grid-template-rows: auto 1fr;
-  gap: 6px;
-  background: #000;
-  min-height: 0;
-}
-
-/* Summary strip: the space split six ways with one vertical rule between
-   cells — white throughout. Solid black blocks were tried here and rendered
-   unevenly on the e-paper, so the strip stays ink-light: flex:1 equal cells,
-   the 6px gap over the black parent shows as the rules. */
-.vk-strip {
-  display: flex;
-  gap: 6px;
-}
-.vk-strip .stat {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  background: #fff;
-  color: #000;
-  padding: 14px 8px 16px;
-}
-.vk-strip .stat b {
-  font-size: 48px;
-  font-weight: 900;
-  line-height: 1;
-}
-
-/* The task card swaps .card's column flex for a two-column grid: table left,
-   pager column right. .vk-list is the only card in its row, so a fixed pager
-   width never reflows anything else. */
-.vk-list {
-  display: grid;
-  grid-template: 1fr auto / 1fr auto;
-  column-gap: 18px;
-  row-gap: 8px;
-  min-height: 0;
-}
-.vk-notice {
-  grid-column: 1;
-  grid-row: 2;
-  min-height: 1.5em;
-  font-size: 24px;
-  line-height: 1.5;
-}
-.vk-list .pager {
-  grid-column: 2;
-  grid-row: 1 / -1;
-}
-
-/* Taller task rows: the checkbox is a touch target, so rows need air between
-   them — adjacent-row mis-taps were real on the kiosk. Scoped to the task
-   table; the GLM tables keep their compact 5px rhythm. Only the vertical
-   padding is set: a padding SHORTHAND here would out-rank the global
-   td.num/.proj/.chk left/right padding (equal specificity, later wins) and
-   glue the project label to the due label. */
-.vk-list table.rows td {
-  padding-top: 14px;
-  padding-bottom: 14px;
-  vertical-align: middle;
-}
-
-/* A sparse page (the last one, usually) must not stretch its rows: as a grid
-   item the table defaults to stretch, and a CSS table taller than its
-   content distributes the extra height into the rows — every row balloons.
-   Content height, top of the cell; the pager column keeps spanning full. */
-.vk-list table.rows {
-  align-self: start;
-}
-
 /* Page turners: big squares, one-bit feedback via the global :active
    inversion. At a boundary the button hides — e-paper has no honest
    disabled shade (grey is banned) and a dead lit button is a lie — but a
@@ -639,33 +548,6 @@ button:active {
 .pager .page-ind {
   font-size: 30px;
   font-weight: 900;
-}
-
-/* Group headers inside the task table: heavier rule + bold, count in a chip. */
-tr.row-header td {
-  border-top: 5px solid #000;
-  font-weight: 900;
-}
-
-/* Tap-to-complete checkbox column. The button IS the touch target: a 48px
-   square (past the 44px floor), global 5px border, empty = not done. While
-   its request is in flight :disabled paints it solid black — "registered" —
-   which also overrides the UA's grey disabled styling, grey being banned.
-   Fixed column width so the flexible title cell absorbs the change without
-   reflowing proj/when. */
-table.rows td.chk {
-  width: 60px;
-  padding-right: 12px;
-}
-table.rows td.chk button {
-  display: block;
-  width: 48px;
-  height: 48px;
-  padding: 0;
-}
-table.rows td.chk button:disabled {
-  background: #000;
-  color: #fff;
 }
 
 /* ------------------------------------------------------ clock page */
@@ -753,4 +635,141 @@ table.rows td.chk button:disabled {
 }
 .pinpad-cancel {
   margin-top: 8px;
+}
+
+/* The reminder owns the bottom line within the hero, not a track above the list. */
+main.today-main {
+  grid-template-rows: 500px minmax(0, 1fr);
+  overflow: clip;
+}
+.focus-card {
+  box-sizing: border-box;
+  height: 500px;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) 62px;
+  padding: 38px 50px;
+  gap: 16px;
+}
+.focus-card h1,
+.focus-card p,
+.today-heading h2,
+.today-heading p {
+  margin: 0;
+}
+.focus-card h1 {
+  font-size: 42px;
+}
+.focus-main {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 52px;
+}
+.focus-number {
+  font-size: 176px;
+  font-weight: 900;
+  line-height: 1;
+  white-space: nowrap;
+}
+.focus-number span {
+  font-size: 50px;
+  font-weight: 700;
+}
+.focus-tracking {
+  min-width: 0;
+  font-size: 32px;
+}
+.focus-title {
+  font-weight: 900;
+  font-size: 55px;
+}
+.focus-title,
+.focus-reminder p,
+.today-title span,
+.today-heading p {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.focus-stop,
+.focus-reminder button {
+  min-height: 56px;
+  padding: 8px 20px;
+  font-size: 30px;
+  white-space: nowrap;
+}
+.focus-reminder {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 20px;
+  font-size: 30px;
+}
+.focus-reminder b {
+  margin-right: 16px;
+}
+.today-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 86px;
+  grid-template-rows: 50px minmax(0, 1fr);
+  column-gap: 20px;
+}
+.today-heading {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 20px;
+  overflow: hidden;
+}
+.today-heading h2 {
+  white-space: nowrap;
+}
+.today-heading h2 span,
+.today-heading p {
+  font-size: 23px;
+}
+.today-list table {
+  table-layout: fixed;
+  align-self: start;
+}
+.today-list table.rows td {
+  height: 82px;
+  box-sizing: border-box;
+  vertical-align: middle;
+}
+.today-list td:first-child:not([colspan]) {
+  width: 62px;
+}
+.today-list td:nth-child(3) {
+  width: 130px;
+  text-align: right;
+}
+.today-list td:nth-child(4) {
+  width: 112px;
+  text-align: right;
+}
+.today-list td button {
+  min-width: 48px;
+  min-height: 48px;
+  padding: 0;
+}
+.today-title {
+  min-width: 0;
+  font-size: 31px;
+}
+.today-title span {
+  display: block;
+}
+.today-title.today-child {
+  padding-left: 36px;
+}
+.today-when,
+.today-tracking {
+  white-space: nowrap;
+  font-size: 24px;
+}
+.today-list .pager {
+  align-self: center;
+  justify-self: center;
 }

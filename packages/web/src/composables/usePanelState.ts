@@ -66,24 +66,14 @@ function applyUpdate(s: PanelState, msg: UpdateMsg): PanelState {
       const p = msg.data as TopicPayloadMap["codex:full"];
       return { ...s, now, codex: { ...p } };
     }
-    case "vikunja:counts": {
-      const p = msg.data as TopicPayloadMap["vikunja:counts"];
-      return {
-        ...s,
-        now,
-        vikunja: {
-          ...s.vikunja,
-          ...health(p),
-          counts: p.counts,
-          truncated: p.truncated,
-          buckets: s.vikunja.buckets, // off the vikunja tab there is nothing to fill
-        },
-      };
-    }
-    case "vikunja:full": {
-      const p = msg.data as TopicPayloadMap["vikunja:full"];
-      return { ...s, now, vikunja: { ...p } };
-    }
+    case "today:counts":
+      return { ...s, now, today: { ...s.today, ...(msg.data as TopicPayloadMap["today:counts"]) } };
+    case "today:full":
+      return { ...s, now, today: msg.data as TopicPayloadMap["today:full"] };
+    case "today:tracker":
+      return { ...s, now, tracker: msg.data as TopicPayloadMap["today:tracker"] };
+    case "today:focus":
+      return { ...s, now, focus: msg.data as TopicPayloadMap["today:focus"] };
     case "deepseek": {
       const p = msg.data as TopicPayloadMap["deepseek"];
       return { ...s, now, deepseek: { ...p } };
@@ -111,7 +101,8 @@ export function usePanelState(initial: PanelState, tab: TabId, onLocked?: (v: bo
   let disposed = false;
 
   function activeStale(s: PanelState): boolean {
-    if (s.glm.stale || s.codex.stale || s.vikunja.stale) return true;
+    if (s.glm.stale || s.codex.stale || s.today.stale || (tab === "today" && s.tracker.stale))
+      return true;
     return tab === "glm" && (s.glm.usageHealth.stale || s.deepseek.stale || s.tavily.stale);
   }
 

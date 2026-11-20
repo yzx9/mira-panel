@@ -37,9 +37,9 @@ Acceptance for web changes (README「验收工作流」): typecheck + tests + bu
 ## Hard rules
 
 - Never print, echo, or inline `.env` values — not into commands, logs, or prompts (tool-call args are logged verbatim by the harness's state db). Secret values live only in server memory.
-- No hardcoded instance URLs, IPs, hostnames, or user paths in code or docs — config only (`VIKUNJA_API` has no default by design; a missing knob must produce the source's own honest error). Git history was scrubbed of real endpoints on 2026-10-22; docs use placeholders (`<panel-host>`, `192.0.2.0/24` doc range). Never reintroduce real ones.
-- The four write routes (task-done, lock, unlock, presence) require the `X-Panel-Write: 1` header; presence is deliberately NOT blocked while locked (it is the unlock channel).
-- Upstream auth quirks (verified, load-bearing): GLM wants the raw key — a `Bearer` prefix fails auth; Vikunja v1 updates must be POST with `Content-Type: application/json` (PUT/PATCH → 405); Vikunja silently clamps `per_page` to 50.
+- No hardcoded instance URLs, IPs, hostnames, or user paths in code or docs — config only (`SUPER_PRODUCTIVITY_API` has no default by design; a missing knob must produce the source's own honest error). Git history was scrubbed of real endpoints on 2026-10-22; docs use placeholders (`<panel-host>`, `192.0.2.0/24` doc range). Never reintroduce real ones.
+- The explicit write routes (Today task actions, lock, unlock, presence) require the `X-Panel-Write: 1` header; presence is deliberately NOT blocked while locked (it is the unlock channel).
+- Upstream auth quirks (verified, load-bearing): GLM wants the raw key — a `Bearer` prefix fails auth; Super Productivity Desktop REST uses a device-specific Bearer token (not the sync token); completion is PATCH with `Content-Type: application/json`.
 - E-paper design constraints (README「电子纸约束」): pure `#000`/`#fff`, zero animation/transitions, `tabular-nums`, fixed 2200×1650 canvas scaled with `transform`, single-rule principle (one separator line, never double frames), inverted colors only for interaction states. Vapor pitfalls (README「Vue/Vapor 侧的坑」): explicit `<tbody>` in tables, `App.vue` must keep the rail and `main` as direct grid children in its fragment, never add per-fetch fields to the build-id reload check.
 - Comments and commit messages in English; README and UI copy stay Chinese.
 - Pushing to origin (github.com/yzx9/mira-panel) is the user's manual decision — never push on your own.

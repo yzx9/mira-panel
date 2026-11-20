@@ -53,6 +53,7 @@ async function testApp(
   const app = createApp({
     build: "t",
     hub: stubHub,
+    focus: { execute: async () => "ok" },
     lock,
     renderPage: async (tab, _state, locked, pinConfigured) => {
       rendered = { tab, locked, pinConfigured };
@@ -101,7 +102,7 @@ test("lock/unlock routes enforce the write header and the PIN", async () => {
 
   // The write route is 403 while locked, live again after a correct PIN.
   assert.equal(
-    (await app.request("/api/vikunja/tasks/7/done", { method: "POST", headers: WRITE })).status,
+    (await app.request("/api/today/tasks/7/done", { method: "POST", headers: WRITE })).status,
     403,
   );
   assert.equal(
@@ -111,6 +112,41 @@ test("lock/unlock routes enforce the write header and the PIN", async () => {
   );
   const page = await app.request("/glm");
   assert.equal(page.status, 200);
+});
+
+test("Today aliases the old page and permits only guarded task commands", async () => {
+  const { app, rendered } = await testApp(["1234"]);
+  assert.equal((await app.request("/vikunja")).headers.get("Location"), "/");
+  for (const path of ["/api/today/tasks/test-1/start", "/api/today/stop"]) {
+    assert.equal((await app.request(path, { method: "POST", headers: WRITE })).status, 403);
+  }
+  await app.request("/api/unlock", { method: "POST", headers: WRITE, body: '{"pin":"1234"}' });
+  assert.equal((await app.request("/vikunja")).headers.get("Location"), "/today");
+  assert.equal((await app.request("/today")).status, 200);
+  assert.equal(rendered()?.tab, "today");
+  assert.equal(
+    (await app.request("/api/today/tasks/test-1/start", { method: "POST" })).status,
+    400,
+  );
+  assert.equal(
+    (await app.request("/api/today/tasks/bad%2Fid/start", { method: "POST", headers: WRITE }))
+      .status,
+    400,
+  );
+  assert.equal(
+    (await app.request("/api/today/tasks/test-1/delete", { method: "POST", headers: WRITE }))
+      .status,
+    405,
+  );
+  for (const path of [
+    "/api/today/tasks/test-1/start",
+    "/api/today/tasks/test-1/done",
+    "/api/today/stop",
+  ]) {
+    const response = await app.request(path, { method: "POST", headers: WRITE });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { result: "ok" });
+  }
 });
 
 test("an unconfigured PIN makes unlock answer 503", async () => {

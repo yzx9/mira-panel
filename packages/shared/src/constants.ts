@@ -19,12 +19,6 @@ export const WATCHDOG_MS = 120_000;
 export const RECONNECT_MIN_MS = 1_000;
 export const RECONNECT_MAX_MS = 30_000;
 
-// Row slots the /vikunja task card shows per page: one slot per task row or
-// per bucket header. Tuned for the 2200x1650 canvas WITH the kiosk's airy
-// 14px row padding (mis-taps on adjacent rows were real at a tighter
-// rhythm); paging is client-side over the full bucket lists.
-export const LIST_PAGE_ROWS = 14;
-
 // Lock lease: unlocking issues a lease for this long, from the moment of
 // unlock (it does not extend with activity; re-unlocking re-issues). When
 // every lease has expired the panel re-locks itself and broadcasts the

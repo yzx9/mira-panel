@@ -2,14 +2,14 @@
 // The rail and main are the two in-flow roots of this fragment and must be
 // direct .screen grid children. The optional overlays are out of flow.
 import { ref, watch } from "vue";
-import type { PanelState, TabId, TaskRow, VikunjaState } from "@mira-panel/shared";
+import type { PanelState, TabId } from "@mira-panel/shared";
 import PinPad from "./components/PinPad.vue";
 import TabRail from "./components/TabRail.vue";
 import ClockDetail from "./components/clock/ClockDetail.vue";
 import GlmDetail from "./components/glm/GlmDetail.vue";
 import UsageDetailsDialog from "./components/glm/UsageDetailsDialog.vue";
 import type { UsageDetailKind } from "./components/glm/usageDetails.ts";
-import VikunjaDetail from "./components/vikunja/VikunjaDetail.vue";
+import TodayDetail from "./components/TodayDetail.vue";
 import { useClock } from "./composables/useClock";
 import { useLock } from "./composables/useLock";
 import { usePanelState } from "./composables/usePanelState";
@@ -117,46 +117,35 @@ async function onPinSubmit(pin: string): Promise<void> {
   }
 }
 
-// Tasks being completed right now: copy-on-write so every mutation swaps the
-// whole ref, and two concurrent completions on different rows never mask
-// each other (a single pending id would — a lit-but-dead checkbox is a lie).
-const pendingDone = ref(new Set<number>());
+const taskPending = ref(false);
 
-// Known accepted race: an update push whose server-side fetch started just
-// before the write can land after this splice and resurrect the completed
-// row — but the write route force-refreshes through the hub (draining that
-// very fetch first), so the corrected push follows within the same burst
-// and self-heals immediately.
-async function onTaskDone(task: TaskRow): Promise<void> {
-  // Defense in depth: the server already redirects /vikunja to the clock (and
-  // 403s the write route) while locked — this guard covers the gap between
-  // hydration and any navigation race.
-  if (locked.value) return;
+async function onTaskAction(kind: "done" | "start" | "stop", id?: string): Promise<void> {
+  if (locked.value || taskPending.value || connectionNotice.value) return;
+  taskPending.value = true;
   taskNotice.value = null;
-  pendingDone.value = new Set(pendingDone.value).add(task.id);
   try {
-    const res = await fetch(`/api/vikunja/tasks/${task.id}/done`, {
-      method: "POST",
-      headers: { "X-Panel-Write": "1" },
-    });
-    if (!res.ok) {
-      taskNotice.value =
-        res.status === 403
-          ? "⚠ 面板已锁定"
-          : res.status === 502
-            ? "⚠ Token 无写权限"
-            : "⚠ 完成失败";
-      return;
-    }
-    state.value = { ...state.value, vikunja: (await res.json()) as VikunjaState };
-    const title = task.title.length > 16 ? `${task.title.slice(0, 16)}…` : task.title;
-    taskNotice.value = `✓ 已完成 ${title}`;
+    const path =
+      kind === "stop" ? "/api/today/stop" : `/api/today/tasks/${encodeURIComponent(id!)}/${kind}`;
+    const res = await fetch(path, { method: "POST", headers: { "X-Panel-Write": "1" } });
+    const result = (await res.json().catch(() => null))?.result;
+    taskNotice.value =
+      result === "ok"
+        ? kind === "done"
+          ? "已完成"
+          : null
+        : result === "refresh-failed"
+          ? "操作已提交，状态尚未确认"
+          : result === "uncertain"
+            ? "操作结果未确认，请查看 SP"
+            : res.status === 403
+              ? "面板已锁定"
+              : res.status === 409
+                ? "另一操作正在处理"
+                : "操作失败，请检查 SP";
   } catch {
-    taskNotice.value = "⚠ 请求失败";
+    taskNotice.value = "操作结果未确认，请查看 SP";
   } finally {
-    const next = new Set(pendingDone.value);
-    next.delete(task.id);
-    pendingDone.value = next;
+    taskPending.value = false;
   }
 }
 </script>
@@ -166,7 +155,7 @@ async function onTaskDone(task: TaskRow): Promise<void> {
     :tab="tab"
     :glm="state.glm"
     :codex="state.codex"
-    :vikunja="state.vikunja"
+    :today="state.today"
     :clock-now="clockNow"
     :locked="locked"
     :notice="panelNotice ?? connectionNotice ?? refreshNotice"
@@ -175,7 +164,7 @@ async function onTaskDone(task: TaskRow): Promise<void> {
     @reload-page="reloadPage"
     @toggle-lock="onToggleLock"
   />
-  <main :class="{ 'llm-main': tab === 'glm' }" :inert="pinPad">
+  <main :class="{ 'llm-main': tab === 'glm', 'today-main': tab === 'today' }" :inert="pinPad">
     <ClockDetail v-if="tab === 'clock'" :clock-now="clockNow" />
     <GlmDetail
       v-else-if="tab === 'glm'"
@@ -186,13 +175,15 @@ async function onTaskDone(task: TaskRow): Promise<void> {
       :tavily="state.tavily"
       @details="showUsageDetail"
     />
-    <VikunjaDetail
+    <TodayDetail
       v-else
-      :vikunja="state.vikunja"
-      :locked="locked"
-      :pending-done="pendingDone"
+      :today="state.today"
+      :tracker="state.tracker"
+      :focus="state.focus"
+      :now="Math.max(clockNow, state.now)"
+      :blocked="locked || taskPending || connectionNotice !== null"
       :notice="taskNotice"
-      @done="onTaskDone"
+      @action="onTaskAction"
     />
   </main>
   <PinPad

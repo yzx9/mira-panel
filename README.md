@@ -65,8 +65,7 @@ rail  │  detail（当前 tab 的完整内容）
       │            OpenAI·Codex 卡（本周已用 + 5 小时已用，重置、credits、更新时间常显）、
       │            DeepSeek 余额、Tavily 积分
 ──────│
-Vikunja│ /vikunja 汇总条（六等分白底格、格间一条竖线：未完成 / 今日 / 未来 7 天 / 逾期 / 无截止 / 以后）、
-      │          全量任务列表（按桶分组，块右缘 ▲/▼ 翻页，不滚动）
+ 今天  │ /today  500px 番茄钟、当前计时和临近开始提醒；今日待办按桌面端的手排顺序分页
       │
  状态  │  更新时间跟随各数据卡；时钟页没有取数时间
  操作  │  [刷新数据] [刷新页面] [锁定 / 解锁] 固定在左栏底部
@@ -75,9 +74,9 @@ Vikunja│ /vikunja 汇总条（六等分白底格、格间一条竖线：未完
 **面板上只放数据，不放开发者说明或操作提示** —— 密钥怎么来、缓存多少秒这类文字只属于
 README，出现在电子纸上就是噪声。
 
-- **tab 是普通链接**（`/`、`/glm`、`/vikunja`）：切换 = 一次 SSR 请求，无前端路由、无 vue-router
+- **tab 是普通链接**（`/`、`/glm`、`/today`）：切换 = 一次 SSR 请求，无前端路由、无 vue-router
 - **rail 里的预览刻意极简**：时钟只显示当前时间，LLM 标题下两列并排显示 GLM 5 小时、
-  OpenAI 本周的**已用百分比**，厂商名加粗、窗口名常规字重且同一行；Vikunja 只显示今日 + 逾期 + 未完成
+  OpenAI 本周的**已用百分比**，厂商名加粗、窗口名常规字重且同一行；「今天」只显示今日未完成数
 - **LLM 页固定一屏，不上下滚动**：不再使用行内折叠。今日 Token、MCP 的明细按钮打开
   白底弹窗（每页 8 行，翻页零请求），支持关闭、Esc、点击空白处关闭，焦点限制在弹窗内、
   关闭后回到原按钮。弹窗位于缩放画布内，不改变底层布局；无 JavaScript 时摘要、重置与
@@ -104,19 +103,19 @@ README，出现在电子纸上就是噪声。
 
 ### 路由
 
-| 路径                          | 作用                                                                                                                                                                                                                               |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/`、`/clock`、`/index.html`  | 时钟页（SSR，首页，bootstrap 只嵌 rail 所需的瘦切片）                                                                                                                                                                              |
-| `/glm`                        | LLM 面板（SSR，bootstrap 含 GLM quota/usage、Codex、DeepSeek、Tavily）                                                                                                                                                             |
-| `/vikunja`                    | Vikunja 面板（SSR，bootstrap 含全量任务桶）                                                                                                                                                                                        |
-| `/ws`                         | **稳态数据通道**（WebSocket，见「刷新契约」）：页面声明当前 tab 的 topic，hub 按各源自有节奏推送；锁/解锁转移也在这条通道广播                                                                                                      |
-| `/api/raw`                    | hub 里每个源的缓存状态（ok/stale/error/原始 payload）+ 客户端视口（调试用）                                                                                                                                                        |
-| `/api/vikunja/tasks/:id/done` | 写路径（POST）：勾选完成一个任务。要求 `X-Panel-Write: 1` 头，锁定态 403，返回刷新后的 vikunja 视图模型                                                                                                                            |
-| `/api/lock`                   | 写路径（POST）：锁定面板（清空全部租约）。要求 `X-Panel-Write: 1` 头                                                                                                                                                               |
-| `/api/unlock`                 | 写路径（POST）：`{"pin":"…"}` 校验通过后签发 30 分钟解锁租约。要求 `X-Panel-Write: 1` 头；错 PIN 403（连败指数退避）、未配置 503                                                                                                   |
-| `/api/presence`               | 写路径（POST）：主控设备在场声明 `{"key":…,"present":…}`。`present:true` 续 5 分钟主控租约（设备 "controller"）（屏幕解锁期间每 2 分钟一次），`present:false` 立即清空全部租约。要求 `X-Panel-Write: 1` 头；错 key 403、未配置 503 |
-| `/healthz`                    | `ok`                                                                                                                                                                                                                               |
-| `/<file>`                     | 静态文件（`packages/server/public/` 与 web 构建产物）                                                                                                                                                                              |
+| 路径                                                                         | 作用                                                                                                                                                                                                                               |
+| ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/`、`/clock`、`/index.html`                                                 | 时钟页（SSR，首页，bootstrap 只嵌 rail 所需的瘦切片）                                                                                                                                                                              |
+| `/glm`                                                                       | LLM 面板（SSR，bootstrap 含 GLM quota/usage、Codex、DeepSeek、Tavily）                                                                                                                                                             |
+| `/today`（旧 `/vikunja` 重定向）                                             | 今日待办与番茄钟（SSR）                                                                                                                                                                                                            |
+| `/ws`                                                                        | **稳态数据通道**（WebSocket，见「刷新契约」）：页面声明当前 tab 的 topic，hub 按各源自有节奏推送；锁/解锁转移也在这条通道广播                                                                                                      |
+| `/api/raw`                                                                   | hub 里每个源的缓存状态（ok/stale/error/原始 payload）+ 客户端视口（调试用）                                                                                                                                                        |
+| `/api/today/tasks/:id/done`、`/api/today/tasks/:id/start`、`/api/today/stop` | POST 完成任务、开始或切换计时、停止计时。需要 `X-Panel-Write: 1`，锁定态 403                                                                                                                                                       |
+| `/api/lock`                                                                  | 写路径（POST）：锁定面板（清空全部租约）。要求 `X-Panel-Write: 1` 头                                                                                                                                                               |
+| `/api/unlock`                                                                | 写路径（POST）：`{"pin":"…"}` 校验通过后签发 30 分钟解锁租约。要求 `X-Panel-Write: 1` 头；错 PIN 403（连败指数退避）、未配置 503                                                                                                   |
+| `/api/presence`                                                              | 写路径（POST）：主控设备在场声明 `{"key":…,"present":…}`。`present:true` 续 5 分钟主控租约（设备 "controller"）（屏幕解锁期间每 2 分钟一次），`present:false` 立即清空全部租约。要求 `X-Panel-Write: 1` 头；错 key 403、未配置 503 |
+| `/healthz`                                                                   | `ok`                                                                                                                                                                                                                               |
+| `/<file>`                                                                    | 静态文件（`packages/server/public/` 与 web 构建产物）                                                                                                                                                                              |
 
 `/api/state`（及 `/api/usage` 别名）已随 60 秒轮询一起退役：稳态数据全部走 `/ws` 推送。
 
@@ -164,33 +163,16 @@ codex app-server --stdio        # JSON-RPC：initialize → initialized
 - `/api/raw` 里的原始副本已剥离 `accountId`（原始转储只留结构，不带身份）
 - 每次取数 spawn 一个新进程（节奏 5 分钟，开销可忽略），无守护进程可泄漏
 
-### Vikunja（`/vikunja`）
+### Super Productivity（`/today`）
 
-```
-GET <VIKUNJA_API>/projects
-GET /api/v1/projects/{id}/tasks?filter=done = false&sort_by=position&order_by=asc&per_page=50&page=N
-```
+1. 在正在运行的 SP 桌面端打开 **Settings → Misc → Enable local REST API**，取得本机 REST token（不是 SuperSync token）。
+2. 确保面板服务所在机器能连接该接口。如果桌面与面板分机运行，使用仅绑定面板回环地址的 SSH 隧道；不要把完整 REST 接口或 token 暴露给局域网。
+3. 在面板 `.env` 配置 `SUPER_PRODUCTIVITY_API`（隧道入口的 HTTP(S) origin，**不带路径**）和 `SUPER_PRODUCTIVITY_TOKEN`。无默认地址；每次请求读取，token 不进浏览器，也不会经环境代理或重定向转发。
 
-- `Authorization: Bearer <token>`，token 由**面板自管 `.env`** 解析（`VIKUNJA_API_KEY`，
-  环境变量同名覆盖；实例地址 `VIKUNJA_API` 走同一条解析链（env → `.env`），代码里
-  **没有内置默认值**；见「安全」节的密钥管理）
-- **逐项目分页拉全**：实例 `max_items_per_page = 50`，更大的 `per_page` 会被**静默钳到
-  50**（go-vikunja/vikunja#2239）；且 `position` 排序**只在项目上下文可用**（全局
-  `/tasks` 会 400 要求 project view id）。所以先取项目列表、再逐项目按 50/页拉到短页、
-  按（项目, position）拼接；累计上限 500 条，触顶时汇总条标注「已达分页上限」
-- **分桶在本地做**：逾期 / 今日 / 未来 7 天 / 无截止日期 / 7 天以后，五个桶**全量下发**，
-  前端任务卡本地翻页（翻页零请求）
-- `due_date` 为 `0001-01-01T00:00:00Z` 是 Vikunja 的"没有截止时间"哨兵值
-  （`asc` 排序下排最前——这正是当年单次大请求被钳时最先丢的那批）
-- **桶内顺序 = Vikunja 网页端的默认顺序**（`sort_by=position`，即手动拖拽序），
-  分桶只做分组、不打乱组内顺序
-- **触摸勾选完成**：任务行首的方框 → `POST /api/vikunja/tasks/:id/done` → 服务端
-  `POST /api/v1/tasks/{id}` + JSON body `{"done":true}`。两个坑都有案底（已在本
-  实例验证）：**v1 的更新动词是 POST**（2.x 起 PUT/PATCH 一律 405——社区旧帖里的
-  PUT 是 2.0 之前的事），且**必须带 `Content-Type: application/json`**（表单编码
-  会被静默忽略）；token 是细粒度 scope，**只读 token 写会 403**（面板把它翻译成
-  502 + 「Token 无写权限」提示）。写路径按任务 id 记 in-flight（双击共享一次
-  请求），完成幂等，无 undo——勾错了去 Vikunja 网页撤回
+- `GET /tasks?tagId=TODAY&includeDone=true` 决定今天有哪些任务，`GET /tags` 的 `TODAY.taskIds` 决定手排顺序；漏排的项补到末尾。若父子同在 Today，子项按父项的子任务顺序缩进，不重复出现。勾选完成后从清单移去，撤销去桌面 App。
+- `GET /task-control/current` 显示实际计时任务。点 `▶` 启动计时与 25 分钟番茄；中途换任务只切换 SP 工时归属，不重置截止时间。Mira 不直接累计或补写工时。到期在服务端核对仍是本轮所启动的任务后尝试停止，随后休息 5 分钟，不自动开下一轮。SP 无原子条件停止接口，避免在截止的一瞬间在两处同时切换任务。
+- 番茄状态只在 Mira 服务进程内。锁屏或关闭网页不取消已启动番茄；重启 Mira 不会恢复番茄，也不会擅自停止 SP。桌面离线时保留上次数据；提交或到期结果不明时提示去 SP 确认，不自动重试写操作。
+- 任务的计划开始时间按面板服务器时区显示在原有位置。未来 10 分钟内最早且未在计时的任务，在番茄区底部额外显示一行（可点开始），不会重排或推动任务清单。外部会议日历未接入。
 
 ### DeepSeek 余额（`/glm` 的余额卡）
 
@@ -235,14 +217,9 @@ GET https://api.tavily.com/usage
   推导展示。
 - Tavily `/usage` 与其他 Tavily 消费者**共享同 key 的 10 次/10 分钟限频**；若出现 429，把
   `hub.ts` 里 tavily 源的 `intervalMs` 抬高即可（当前 30 分钟，余量很大）。
-- Vikunja 那边存在**真实重复任务**（同标题同截止、不同 id）—— 面板只是如实显示，去重要在
-  Vikunja 侧做。
-
-## 刷新契约（声明式订阅，电子纸友好）
-
 - **首屏**：服务端渲染真实数字，**没有 JavaScript 也能读且带样式**。bootstrap 按 tab
-  瘦身：时钟页只嵌 GLM 5 小时池 + OpenAI 周窗口 + Vikunja 计数（≈0.5 KB），
-  Vikunja 全量桶只有 `/vikunja` 页才嵌入——旧版「每页整面板 JSON」的几十 KB 没了
+  瘦身：时钟页只嵌 GLM 5 小时池 + OpenAI 周窗口 + Today 计数（≈0.5 KB），
+  Today 清单、当前计时与番茄状态只有 `/today` 页才嵌入——旧版「每页整面板 JSON」的几十 KB 没了
 - **稳态 = WebSocket 声明订阅**：页面挂载后连 `/ws`，发送
   `{"type":"subscribe","tab":…,"vw":…,"vh":…,"dpr":…}`；服务端 hub 把
   topic 映射到上游取数单元（source），**只有被声明的 source 才有定时器**——深夜
@@ -252,21 +229,22 @@ GET https://api.tavily.com/usage
   永不为数据等：页面从缓存快照起步，新鲜数字随后按节奏以普通 update 到达）
 - **topic 粒度刻意细**（`packages/shared/src/topics.ts` 的 `TOPICS_FOR_TAB`）：
 
-  | tab     | 声明的 topic                                                                    |
-  | ------- | ------------------------------------------------------------------------------- |
-  | 时钟    | `glm:rail`（仅 5 小时池）、`codex:rail`（仅周窗口）、`vikunja:counts`（仅计数） |
-  | GLM     | `glm:quota`、`glm:usage`、`codex:full`、`vikunja:counts`、`deepseek`、`tavily`  |
-  | Vikunja | `glm:rail`、`codex:rail`、`vikunja:full`（全量桶，只有这个页面收到）            |
+  | tab  | 声明的 topic                                                                  |
+  | ---- | ----------------------------------------------------------------------------- |
+  | 时钟 | `glm:rail`（仅 5 小时池）、`codex:rail`（仅周窗口）、`today:counts`（仅计数） |
+  | GLM  | `glm:quota`、`glm:usage`、`codex:full`、`today:counts`、`deepseek`、`tavily`  |
+  | 今天 | `glm:rail`、`codex:rail`、`today:full`、`today:tracker`、`today:focus`        |
 
 - **服务端节奏**（hub.ts 的 `createPanelHub`，锁定态取 locked 列；锁定是**全局**的，
   所有连接一起换档）：
 
-  | source                          | 活跃节奏    | 锁定节奏 | 上游下限（floor） |
-  | ------------------------------- | ----------- | -------- | ----------------- |
-  | glm-quota / glm-usage / vikunja | 60 秒       | 10 分钟  | = 节奏            |
-  | codex                           | **5 分钟**  | 15 分钟  | **1 分钟**        |
-  | deepseek                        | **30 分钟** | 30 分钟  | **5 分钟**        |
-  | tavily                          | **30 分钟** | 30 分钟  | = 节奏            |
+  | source                        | 活跃节奏    | 锁定节奏 | 上游下限（floor）                  |
+  | ----------------------------- | ----------- | -------- | ---------------------------------- |
+  | glm-quota / glm-usage / today | 60 秒       | 10 分钟  | = 节奏                             |
+  | tracker（仅「今天」）         | 15 秒       | 10 分钟  | = 节奏；计时写入与到期核对单独回读 |
+  | codex                         | **5 分钟**  | 15 分钟  | **1 分钟**                         |
+  | deepseek                      | **30 分钟** | 30 分钟  | **5 分钟**                         |
+  | tavily                        | **30 分钟** | 30 分钟  | = 节奏                             |
 
   floor 是上游 API 自己的重复查询下限：**所有取数路径**（周期 tick、`refresh`、
   解锁触发的刷新、SSR 读取）在 max(节奏, floor) 窗口内一律回缓存——反复解锁/锁定、
@@ -298,7 +276,7 @@ GET https://api.tavily.com/usage
 服务器知道，页面上没有可清除或可伪造的状态。
 
 - **锁定**（左下角按钮 → `POST /api/lock`）：清空全部租约，跳到时钟页。锁定态下
-  rail 预览照常渲染，但点击静默无效；**直接访问 `/glm`、`/vikunja` 被服务端 302 回
+  rail 预览照常渲染，但点击静默无效；**直接访问 `/glm`、`/today` 被服务端 302 回
   时钟页**（锁在 URL 层成立）；`刷新数据` 隐藏、`刷新页面` 保留——重载只会落回锁定
   的时钟页，是卡死页面（电子纸残影、WS 卡死）时不碰锁的安全恢复；勾选写路径 403
 - **解锁**（锁屏中央的数字键盘输入 4 位 PIN → `POST /api/unlock`）：校验通过签发
@@ -384,7 +362,7 @@ store 路径运行，无需 node_modules。`controllerKeyFile` 刻意是 `types.
 4. 页面按 2200 × 1650 设计（1 CSS px = 1 物理 px），触摸目标远大于 44 px
 5. 只做增量文字更新，不做无意义的整页重载
 6. **单线原则**：任何两条边框不并行——内容之间只画**一条**分隔线，绝不出现双层框。
-   实现方式：容器（`main` / `.vk` / `.vk-strip`）涂黑 + 6px gap + 子元素白底，
+   实现方式：容器（如 `main`）涂黑 + 6px gap + 子元素白底，
    沟槽本身就是分隔线（外缘自动无线，卡片增减自动正确）。内容区**外缘**（贴
    rail 分隔线与屏幕右缘）不画线；tab 不带边框，tab 之间一条横线；进度条外框
    就是它的 track，保留；**大面积黑底在墨水屏上渲染不均**，反色只用于交互态
@@ -452,10 +430,7 @@ ARTIFACT_DIR="$TMPDIR/mira-llm-layout" node scripts/check-llm-layout.mjs
 
 验收要点：截图符合目标布局、没有非预期变化；浏览器控制台零水合告警；
 `curl -s /glm | grep 亿` 无 JS 也能读到真实数字；`curl -I` 200 无 body、
-`curl -X POST` 405（**例外是四条写路径**：勾选完成 `/api/vikunja/tasks/:id/done`、
-`/api/lock`、`/api/unlock`、`/api/presence`——都要求 `X-Panel-Write: 1`（缺头 400），勾选路径在
-锁定态 403，unlock 错 PIN 403 / 未配置 503，presence 错 key 403 / 未配置 503。勾选用一个牺牲任务走分支；锁路径直接
-curl 三态即可）。
+`curl -X POST` 405（例外见路由表中的写路径，均要求 `X-Panel-Write: 1`；任务写路径锁定态 403）。用模拟任务验收勾选、开始、切换、到期与断线，避免影响真实工时。
 
 ## 安全
 
@@ -470,7 +445,7 @@ curl 三态即可）。
 `restart-service.sh` 会从 worktree 指针解析出主 checkout，把主 `.env` 的路径经
 `PANEL_ENV_FILE` 显式传给预览服务——密钥原地不动，业务代码不感知 worktree。
 
-- 收录的键：`PANEL_PIN`、`PANEL_CONTROLLER_KEY`（主控设备钥，可选）、`VIKUNJA_API_KEY`、
+- 收录的键：`PANEL_PIN`、`PANEL_CONTROLLER_KEY`（主控设备钥，可选）、`SUPER_PRODUCTIVITY_API`、`SUPER_PRODUCTIVITY_TOKEN`、
   `DEEPSEEK_API_KEY`、`TAVILY_API_KEY`、
   代理 `HTTPS_PROXY`/`ALL_PROXY`，以及可选的 GLM 对（`GLM_API_KEY` + `GLM_BASE_URL`；
   未配置时 GLM 数据源报错，面板其余部分不受影响）
@@ -481,12 +456,12 @@ curl 三态即可）。
 
 ### 信任层级
 
-- **面板无鉴权，有四条写路径**（勾选完成、锁定、PIN 解锁、主控设备在场声明）：局域网内
-  任何设备都能勾掉任务或锁定面板——与锁定机制的信任层级一致（家用可接受）。
+- **面板无独立账号认证**（写路径只有明确列出的任务操作、锁定、PIN 解锁和主控设备在场声明）：局域网内
+  任何设备在解锁时可操作任务，也可锁定面板——与锁定机制的信任层级一致（家用可接受）。
   `X-Panel-Write: 1` 自定义头迫使跨站写入先走 CORS 预检，而本服务永不
   应答预检，跨站表单/fetch 因此写不进来；解锁路径额外由 PIN + 连败指数退避把守，
   presence 路径由长随机设备钥把守（它刻意**不受锁定态 403 拦截**——它正是解锁通道）；
-  勾选路径与数据 tab 在锁定态被服务端直接拒绝（读的是租约表，不是任何客户端状态）
+  任务写路径与数据 tab 在锁定态被服务端直接拒绝（读的是租约表，不是任何客户端状态）
 
 ## TODO
 
@@ -503,8 +478,7 @@ curl 三态即可）。
       的首验仍待上机）
 - [ ] 持久化：**已决定先保持现状**（Hermes 后台拉起的进程；gateway 重启后需手动重启）
 - [ ] 还能接哪些数据源（Readeck / FreshRSS / HN）
-- [x] Vikunja 触摸勾选完成（`POST /api/vikunja/tasks/:id/done` + 三层防重复提交，
-      2026-10 已落地）
+- [x] Super Productivity 今日待办、手排顺序、任务计时与本地番茄钟
 - [ ] 是否把 Pi 的字体改动（`noto-fonts-cjk-sans`）固化进 nix-config 仓库
 - [ ] GLM 错误消息里的上游响应体做一次 key 脱敏（一行加固，待确认）
 - [ ] Vue 3.6 稳定发布后：升级 RC → stable，评估 `createVaporApp` 根（甩掉 VDOM

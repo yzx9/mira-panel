@@ -51,13 +51,9 @@ const state = {
     creditsBalance: "0",
     resetCredits: 1,
   },
-  vikunja: {
-    ...health,
-    fetchedAt: "18:01",
-    counts: { today: 0, soon: 0, overdue: 0, noDue: 0, later: 0, open: 0 },
-    buckets: { today: [], soon: [], overdue: [], noDue: [], later: [] },
-    truncated: false,
-  },
+  today: { ...health, fetchedAt: "18:01", count: 0, rows: [] },
+  tracker: { ...health, current: null },
+  focus: { phase: "idle", startedAt: null, endsAt: null },
   deepseek: {
     ...health,
     fetchedAt: "18:02",
@@ -97,7 +93,7 @@ async function openFixture(
   page.on("console", (msg) => {
     // Expected HTTP errors from mocked writes are asserted in the UI below.
     const expectedWriteError =
-      /\/api\/(unlock|vikunja\/tasks\/\d+\/done)$/.test(msg.location().url) &&
+      /\/api\/(unlock|today\/tasks\/[a-zA-Z0-9_-]+\/done)$/.test(msg.location().url) &&
       /status of (403|502)\b/.test(msg.text());
     if (!expectedWriteError && (msg.type() === "error" || /hydration|mismatch/i.test(msg.text())))
       errors.push(msg.text());
@@ -178,8 +174,7 @@ async function assertFits(page) {
     const rail = document.querySelector(".rail");
     const footer = rail.querySelector(".rail-footer");
     const actions = rail.querySelector(".rail-actions");
-    const rows = main.querySelector(".vk-list table");
-    const notice = main.querySelector(".vk-notice");
+    const rows = main.querySelector(".today-list table");
     const railBox = rail.getBoundingClientRect();
     const mainBox = main.getBoundingClientRect();
     const actionsBox = actions.getBoundingClientRect();
@@ -196,7 +191,7 @@ async function assertFits(page) {
             box.right <= actionsBox.right + 1
           );
         }),
-      tasksFit: !rows || rows.getBoundingClientRect().bottom <= notice.getBoundingClientRect().top,
+      tasksFit: !rows || rows.getBoundingClientRect().bottom <= mainBox.bottom,
       mainScroll: main.scrollTop,
       mainOverflow: main.scrollHeight > main.clientHeight + 2,
       documentOverflow: document.documentElement.scrollHeight > innerHeight + 2,
@@ -423,39 +418,69 @@ try {
   await locked.context.close();
 
   const tasks = structuredClone(state);
-  tasks.vikunja.buckets.today = Array.from({ length: 18 }, (_, i) => ({
-    id: i + 1,
-    title: `示例任务 ${i + 1}`,
-    project: "示例项目",
-    when: "今天 20:00",
+  tasks.today.rows = Array.from({ length: 18 }, (_, i) => ({
+    id: `task-${i + 1}`,
+    title: i === 14 ? "很长的任务标题".repeat(32) : `示例任务 ${i + 1}`,
+    depth: i === 2 ? 1 : 0,
+    scheduledAt: i === 5 ? now + 11 * 60_000 : null,
+    when: i === 5 ? "18:11" : "",
   }));
-  tasks.vikunja.counts.today = tasks.vikunja.counts.open = tasks.vikunja.buckets.today.length;
-  const vk = await openFixture(tasks, { tab: "vikunja" });
-  assert.equal(await vk.page.locator(".vk-strip .stat").count(), 6);
-  assert.match(await vk.page.locator(".vk-meta").innerText(), /更新于 18:01/);
-  await assertFits(vk.page);
-  await vk.page.route("**/api/vikunja/tasks/2/done", (route) => route.fulfill({ status: 502 }));
-  await vk.page.getByRole("button", { name: "完成 示例任务 2", exact: true }).click();
-  await vk.page.locator(".vk-notice").filter({ hasText: "Token 无写权限" }).waitFor();
-  const updated = structuredClone(tasks.vikunja);
-  updated.buckets.today.shift();
-  updated.counts.today--;
-  updated.counts.open--;
-  await vk.page.route("**/api/vikunja/tasks/1/done", (route) => route.fulfill({ json: updated }));
-  await vk.page.getByRole("button", { name: "完成 示例任务 1", exact: true }).click();
-  await vk.page.locator(".vk-notice").filter({ hasText: "已完成 示例任务 1" }).waitFor();
-  assert.equal(
-    await vk.page.getByRole("button", { name: "完成 示例任务 1", exact: true }).count(),
-    0,
+  tasks.today.count = tasks.today.rows.length;
+  tasks.tracker.current = { id: "task-3", title: "示例任务 3" };
+  tasks.focus = { phase: "work", startedAt: now - 12 * 60_000, endsAt: now + 13 * 60_000 };
+  const todayPage = await openFixture(tasks, { tab: "today" });
+  const hero = todayPage.page.locator(".focus-card");
+  const first = todayPage.page.locator(".today-list tbody tr").first();
+  const before = await first.boundingBox();
+  assert.equal((await hero.boundingBox()).height, 500);
+  assert.match(await hero.innerText(), /12\s*\/ 25 分钟[\s\S]*示例任务 3/);
+  assert.match(await todayPage.page.locator(".today-heading").innerText(), /更新于 18:01/);
+  assert.equal(await todayPage.page.getByText("即将开始", { exact: true }).count(), 0);
+  await assertFits(todayPage.page);
+  await screenshot(todayPage.page, "today-no-reminder");
+  todayPage.send({ type: "update", topic: "today:focus", now: now + 60_000, data: tasks.focus });
+  await todayPage.page.getByText("即将开始", { exact: true }).waitFor();
+  assert.deepEqual(await first.boundingBox(), before);
+  assert.equal((await hero.boundingBox()).height, 500);
+  await screenshot(todayPage.page, "today-with-reminder");
+  await todayPage.page.getByRole("button", { name: "下一页", exact: true }).click();
+  assert.match(await todayPage.page.locator(".page-ind").innerText(), /2\/2/);
+  await assertFits(todayPage.page);
+  await todayPage.page.getByRole("button", { name: "上一页", exact: true }).click();
+  await todayPage.page.route("**/api/today/tasks/task-2/done", (route) =>
+    route.fulfill({ status: 502, json: { result: "unavailable" } }),
   );
-  await vk.disconnect();
-  await vk.page.getByText("⚠ 连接断开", { exact: true }).waitFor();
-  await vk.page.getByText("⚠ 连接断开", { exact: true }).waitFor({ state: "detached" });
-  assert.match(await vk.page.locator(".vk-notice").innerText(), /已完成 示例任务 1/);
-  await assertFits(vk.page);
-  await screenshot(vk.page, "vikunja-with-task-status");
-  assert.deepEqual(vk.errors, []);
-  await vk.context.close();
+  await todayPage.page.getByRole("button", { name: "完成 示例任务 2", exact: true }).click();
+  await todayPage.page.getByText("操作失败，请检查 SP", { exact: true }).waitFor();
+  await todayPage.page.route("**/api/today/tasks/task-1/done", (route) => {
+    assert.equal(route.request().headers()["x-panel-write"], "1");
+    return route.fulfill({ json: { result: "ok" } });
+  });
+  await todayPage.page.getByRole("button", { name: "完成 示例任务 1", exact: true }).click();
+  await todayPage.page.getByText("已完成", { exact: true }).waitFor();
+  const after = { ...tasks.today, count: 1, rows: [tasks.today.rows[1]] };
+  todayPage.send({ type: "update", topic: "today:full", now, data: after });
+  await todayPage.page
+    .getByRole("button", { name: "完成 示例任务 1", exact: true })
+    .waitFor({ state: "detached" });
+  await todayPage.disconnect();
+  await todayPage.page.getByText("⚠ 连接断开", { exact: true }).waitFor();
+  assert.equal(
+    await todayPage.page.getByRole("button", { name: "完成 示例任务 2", exact: true }).isDisabled(),
+    true,
+  );
+  await todayPage.page.getByText("⚠ 连接断开", { exact: true }).waitFor({ state: "detached" });
+  assert.deepEqual(todayPage.errors, []);
+  await todayPage.context.close();
+
+  const todayNoJs = await openFixture(tasks, { tab: "today", js: false });
+  assert.match(
+    await todayNoJs.page.locator("main").innerText(),
+    /已专注[\s\S]*今日待办[\s\S]*示例任务 1/,
+  );
+  await assertFits(todayNoJs.page);
+  await todayNoJs.context.close();
+
   for (const variant of ["missing", "stale", "full", "zero", "no-week", "long-names"]) {
     const s = structuredClone(state);
     if (variant === "missing") {

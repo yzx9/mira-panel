@@ -21,6 +21,8 @@ import {
   TOPICS_FOR_TAB,
   type ClientMsg,
   type Health,
+  type FocusState,
+  type CurrentTask,
   type QuotaPool,
   type ServerMsg,
   type TabId,
@@ -32,13 +34,22 @@ import { fetchDeepSeekBalance } from "./data/deepseek.ts";
 import { fetchCodexLimits, type CodexBody } from "./data/codex.ts";
 import { fetchTavilyUsage } from "./data/tavily.ts";
 import { fetchGlmQuota, fetchGlmUsage, type GlmQuotaBody, type UsageRaw } from "./data/usage.ts";
-import { fetchTasks, type TaskRaw, type VikunjaBody } from "./data/vikunja.ts";
+import { taskApi, type TodayBody } from "./data/superProductivity.ts";
+import { createFocus, IDLE_FOCUS } from "./focus.ts";
 import type { LockView } from "./lock.ts";
 import { noteClientViewportValues } from "./viewport.ts";
 
 /** Upstream fetch unit. Several topics can share one source (glm:quota and
  *  glm:rail read the same quota endpoint; only the projection differs). */
-export type SourceName = "glm-quota" | "glm-usage" | "codex" | "vikunja" | "deepseek" | "tavily";
+export type SourceName =
+  | "glm-quota"
+  | "glm-usage"
+  | "codex"
+  | "today"
+  | "tracker"
+  | "focus"
+  | "deepseek"
+  | "tavily";
 
 export interface SourceDef<T> {
   /** Refresh cadence while the panel is unlocked. */
@@ -72,19 +83,20 @@ const TOPIC_SOURCE: Record<TopicId, SourceName> = {
   "glm:usage": "glm-usage",
   "codex:full": "codex",
   "codex:rail": "codex",
-  "vikunja:full": "vikunja",
-  "vikunja:counts": "vikunja",
+  "today:full": "today",
+  "today:counts": "today",
+  "today:tracker": "tracker",
+  "today:focus": "focus",
   deepseek: "deepseek",
   tavily: "tavily",
 };
 
-function sourcesOf(topics: Iterable<TopicId>): Set<SourceName> {
-  return new Set([...topics].map((t) => TOPIC_SOURCE[t]));
+function privateTodayTopic(topic: TopicId): boolean {
+  return topic === "today:full" || topic === "today:tracker" || topic === "today:focus";
 }
 
-/** Map a raw task to its wire row (drops the fields only classification uses). */
-function toRow(t: TaskRaw) {
-  return { id: t.id, title: t.title, project: t.project, when: t.when };
+function sourcesOf(topics: Iterable<TopicId>): Set<SourceName> {
+  return new Set([...topics].map((t) => TOPIC_SOURCE[t]));
 }
 
 /** Project a source state down to the payload a topic carries — the wire
@@ -142,32 +154,16 @@ function projectImpl(topic: TopicId, s: AnySourceState): TopicPayloadMap[TopicId
         resetCredits: c.resetCredits ?? null,
       };
     }
-    case "vikunja:counts": {
-      const v = (s.payload ?? {}) as Partial<VikunjaBody>;
-      return {
-        ...health,
-        counts: v.counts ?? null,
-        truncated: v.truncated ?? false,
-        buckets: null,
-      };
+    case "today:counts":
+      return { ...health, count: (s.payload as TodayBody | null)?.count ?? null };
+    case "today:full": {
+      const body = s.payload as TodayBody | null;
+      return { ...health, count: body?.count ?? null, rows: body?.rows ?? null };
     }
-    case "vikunja:full": {
-      const v = (s.payload ?? {}) as Partial<VikunjaBody>;
-      return {
-        ...health,
-        counts: v.counts ?? null,
-        truncated: v.truncated ?? false,
-        buckets: v.buckets
-          ? {
-              today: v.buckets.today.map(toRow),
-              soon: v.buckets.soon.map(toRow),
-              overdue: v.buckets.overdue.map(toRow),
-              noDue: v.buckets.noDue.map(toRow),
-              later: v.buckets.later.map(toRow),
-            }
-          : null,
-      };
-    }
+    case "today:tracker":
+      return { ...health, current: (s.payload as CurrentTask | null) ?? null };
+    case "today:focus":
+      return (s.payload as FocusState | null) ?? IDLE_FOCUS;
     case "deepseek": {
       const d = (s.payload ?? {}) as { balance?: unknown };
       return { ...health, balance: d.balance ?? null } as TopicPayloadMap[TopicId];
@@ -265,7 +261,8 @@ export function createHub(
     const now = Date.now();
     for (const conn of runs[source].subs) {
       for (const topic of conn.topics) {
-        if (TOPIC_SOURCE[topic] !== source) continue;
+        if (TOPIC_SOURCE[topic] !== source || (lock.isLocked() && privateTodayTopic(topic)))
+          continue;
         conn.send({ type: "update", topic, now, data: payloadFor(topic, state) });
       }
     }
@@ -302,7 +299,7 @@ export function createHub(
         // Cache the stale shape only when there were numbers to keep — a
         // source that never succeeded stays uncached so reads keep retrying
         // (same TTL semantics the data layers had).
-        if (previous) {
+        if (previous || run.name === "today" || run.name === "tracker") {
           run.last = state;
           run.at = Date.now();
         }
@@ -379,10 +376,7 @@ export function createHub(
       // Drain any fetch that started before the write landed: handing the
       // in-flight promise back would answer with the change not yet visible.
       if (run.inflight) await run.inflight.catch(() => undefined);
-      // Full clear, not just expiry: a failing refetch must answer with the
-      // error shape (client flashes failure), never resurrect the old rows.
-      run.last = undefined;
-      run.at = 0;
+      // A failed post-write readback keeps last-good data, visibly stale.
       return tick(run);
     },
     touch(source) {
@@ -421,7 +415,7 @@ export function createHub(
               // first-ever fetch kicked below) deliver the fresh round.
               for (const topic of conn.topics) {
                 const run = runs[TOPIC_SOURCE[topic]];
-                if (run.last)
+                if (run.last && !(lock.isLocked() && privateTodayTopic(topic)))
                   send({
                     type: "update",
                     topic,
@@ -468,15 +462,35 @@ export function createHub(
 const MIN = 60_000;
 
 /** Production cadences (see README's 数据流 section):
- *   glm-quota / glm-usage / vikunja — 60s, 10min while locked
+ *   glm-quota / glm-usage / today — 60s, 10min while locked
  *   deepseek / tavily — 30min (a balance and a monthly credit pool are slow);
  *   deepseek also carries a 5min upstream floor — the API allows one query
  *   per 5 minutes, so no burst path may re-ask it sooner
  *   codex — 5min / 15min locked: the rate-limit windows roll slowly and each
  *   fetch spawns one stdio app-server round; the 1min floor keeps refresh
  *   bursts from respawning the CLI process back-to-back */
-export function createPanelHub(build: string, lockView?: LockView): Hub {
-  return createHub(
+export function createPanelServices(build: string, lockView: LockView) {
+  const focus = createFocus({
+    api: taskApi,
+    async readCurrent() {
+      const tracker = payloadFor("today:tracker", await hub.forceRefresh("tracker"));
+      if (!tracker.ok) throw new Error("SP tracker unavailable");
+      return tracker.current;
+    },
+    async refreshList(id) {
+      const list = payloadFor("today:full", await hub.forceRefresh("today"));
+      return list.ok && list.rows?.some((row) => row.id === id) === false;
+    },
+    async canSelect(id) {
+      const list = payloadFor("today:full", await hub.get("today"));
+      return list.ok && list.rows?.some((row) => row.id === id) === true;
+    },
+    locked: () => lockView.isLocked(),
+    publish: () => {
+      void hub.forceRefresh("focus");
+    },
+  });
+  const hub: Hub = createHub(
     build,
     {
       "glm-quota": {
@@ -506,11 +520,23 @@ export function createPanelHub(build: string, lockView?: LockView): Hub {
           api: null,
         }),
       },
-      vikunja: {
+      today: {
         intervalMs: MIN,
         lockedIntervalMs: 10 * MIN,
-        fetch: fetchTasks,
-        empty: () => ({ counts: null, buckets: null, truncated: false }),
+        fetch: taskApi.list,
+        empty: () => ({ count: null, rows: null }),
+      },
+      tracker: {
+        intervalMs: 15_000,
+        lockedIntervalMs: 10 * MIN,
+        fetch: taskApi.current,
+        empty: () => null,
+      },
+      focus: {
+        intervalMs: MIN,
+        lockedIntervalMs: 10 * MIN,
+        fetch: async () => focus.snapshot(),
+        empty: () => IDLE_FOCUS,
       },
       deepseek: {
         intervalMs: 30 * MIN,
@@ -528,4 +554,5 @@ export function createPanelHub(build: string, lockView?: LockView): Hub {
     },
     lockView,
   );
+  return { hub, focus };
 }

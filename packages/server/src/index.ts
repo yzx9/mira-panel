@@ -9,7 +9,7 @@ import { serve } from "@hono/node-server";
 
 import { createApp, type RenderPage } from "./app.ts";
 import { computeBuildId } from "./buildId.ts";
-import { createPanelHub } from "./hub.ts";
+import { createPanelServices } from "./hub.ts";
 import { createLock, defaultLeasesFile } from "./lock.ts";
 import { assemble, assertMarkers, tabTitle } from "./template.ts";
 import { lastViewport } from "./viewport.ts";
@@ -55,8 +55,16 @@ try {
 // The lock is shared by the app (routes, SSR) and the hub (cadence,
 // transition broadcast) — one instance, one source of truth.
 const lock = await createLock({ file: defaultLeasesFile() });
-const hub = createPanelHub(build, lock);
-const app = createApp({ build, hub, lock, renderPage, staticRoots, clientInfo: lastViewport });
+const { hub, focus } = createPanelServices(build, lock);
+const app = createApp({
+  build,
+  hub,
+  focus,
+  lock,
+  renderPage,
+  staticRoots,
+  clientInfo: lastViewport,
+});
 
 const server = serve({ fetch: app.fetch, port: PORT, hostname: HOST }, () => {
   process.stdout.write(`[mira-panel] panel on http://${HOST}:${PORT}/ (build ${build})\n`);
@@ -67,6 +75,6 @@ wirePanelSocket(server, hub);
 // may rotate keys on the first call — do it before the first GLM-tab SSR
 // pass, not during it. The hub never rejects and a warmed source serves its
 // snapshot to the first subscriber without a wait, so fire-and-forget is
-// safe. GLM/Vikunja stay on-demand (a landing clock tab does not need them).
+// safe. GLM/Today stay on-demand (a landing clock tab does not need them).
 hub.touch("deepseek");
 hub.touch("tavily");

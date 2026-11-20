@@ -143,6 +143,7 @@ test("Today aliases the old page and permits only guarded task commands", async 
     "/api/today/tasks/test-1/start",
     "/api/today/tasks/test-1/done",
     "/api/today/pause",
+    "/api/today/resume",
     "/api/today/stop",
   ]) {
     const response = await app.request(path, { method: "POST", headers: WRITE });

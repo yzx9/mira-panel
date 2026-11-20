@@ -77,13 +77,14 @@ export function createApp(deps: AppDeps): Hono {
     }
     const result = await deps.focus.execute(action);
     if (result === "locked") return c.text("Panel is locked", 403);
-    if (result === "busy") return c.json({ result }, 409);
+    if (result === "busy" || result === "not-resumable") return c.json({ result }, 409);
     if (result === "unavailable" || result === "uncertain") return c.json({ result }, 502);
     return c.json({ result });
   };
   app.post("/api/today/tasks/:id/done", taskWrite("done"));
   app.post("/api/today/tasks/:id/start", taskWrite("start"));
   app.post("/api/today/pause", taskWrite("pause"));
+  app.post("/api/today/resume", taskWrite("resume"));
   app.post("/api/today/stop", taskWrite("stop"));
 
   // Lock transitions, same registration position and CSRF story as the write

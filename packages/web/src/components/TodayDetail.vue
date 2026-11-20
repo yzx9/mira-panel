@@ -16,7 +16,9 @@ const props = defineProps<{
   now: number;
   blocked: boolean;
 }>();
-const emit = defineEmits<{ action: [kind: "done" | "start" | "pause" | "stop", id?: string] }>();
+const emit = defineEmits<{
+  action: [kind: "done" | "start" | "pause" | "resume" | "stop", id?: string];
+}>();
 const rows = computed(() => props.today.rows ?? []);
 const page = ref(1);
 const total = computed(() => Math.max(1, Math.ceil(rows.value.length / TODAY_PAGE_ROWS)));
@@ -50,7 +52,10 @@ function turn(delta: number): void {
     <p class="focus-meta">
       <b>{{ readout.label }}</b>
       <b v-if="readout.advice" class="focus-advice">{{ readout.advice }}</b>
-      <span
+      <span v-if="focus.resumeTask && tracker.ok && !tracker.current"
+        >待继续：{{ focus.resumeTask.title }}</span
+      >
+      <span v-else
         >{{ trackerLabel
         }}<template v-if="tracker.current">：{{ tracker.current.title }}</template></span
       >
@@ -62,6 +67,14 @@ function turn(delta: number): void {
         @click="emit('action', 'pause')"
       >
         暂停
+      </button>
+      <button
+        v-else-if="focus.phase === 'break' && focus.resumeTask"
+        :disabled="!trackingAvailable"
+        :title="focus.resumeTask.title"
+        @click="emit('action', 'resume')"
+      >
+        继续
       </button>
       <button :disabled="!trackingAvailable" @click="emit('action', 'stop')">停止</button>
     </div>

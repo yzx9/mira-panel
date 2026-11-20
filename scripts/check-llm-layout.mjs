@@ -488,7 +488,12 @@ try {
     .waitFor({ state: "detached" });
   let pauseWrites = 0;
   const pauseAt = tasks.focus.endsAt + 2 * 60_000;
-  const rest = { phase: "break", startedAt: pauseAt, endsAt: pauseAt + 5 * 60_000 };
+  const rest = {
+    phase: "break",
+    startedAt: pauseAt,
+    endsAt: pauseAt + 5 * 60_000,
+    resumeTask: tasks.tracker.current,
+  };
   await todayPage.page.route("**/api/today/pause", async (route) => {
     pauseWrites++;
     assert.equal(route.request().method(), "POST");
@@ -515,6 +520,34 @@ try {
   await hero.getByText("可以继续", { exact: true }).waitFor();
   assert.match(await number.innerText(), /5\s*\/ 5 分钟/);
   assert.equal(pauseWrites, 1);
+  assert.match(await hero.innerText(), /待继续：示例任务 3/);
+  let resumeWrites = 0;
+  await todayPage.page.route("**/api/today/resume", async (route) => {
+    resumeWrites++;
+    assert.equal(route.request().headers()["x-panel-write"], "1");
+    assert.equal(route.request().method(), "POST");
+    assert.equal(route.request().postData(), null);
+    todayPage.send({
+      type: "update",
+      topic: "today:tracker",
+      now: rest.endsAt,
+      data: tasks.tracker,
+    });
+    todayPage.send({
+      type: "update",
+      topic: "today:focus",
+      now: rest.endsAt,
+      data: { phase: "work", startedAt: rest.endsAt, endsAt: rest.endsAt + 25 * 60_000 },
+    });
+    await route.fulfill({ json: { result: "ok" } });
+  });
+  const resume = hero.getByRole("button", { name: "继续", exact: true });
+  assert.equal(resumeWrites, 0);
+  await resume.click();
+  await hero.getByText("正在计时：示例任务 3", { exact: true }).waitFor();
+  await resume.waitFor({ state: "detached" });
+  assert.match(await number.innerText(), /0\s*\/ 25 分钟/);
+  assert.equal(resumeWrites, 1);
   await todayPage.disconnect();
   await todayPage.page.getByText("⚠ 连接断开", { exact: true }).waitFor();
   assert.equal(

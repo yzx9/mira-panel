@@ -486,6 +486,35 @@ try {
   await todayPage.page
     .getByRole("button", { name: "完成 示例任务 1", exact: true })
     .waitFor({ state: "detached" });
+  let pauseWrites = 0;
+  const pauseAt = tasks.focus.endsAt + 2 * 60_000;
+  const rest = { phase: "break", startedAt: pauseAt, endsAt: pauseAt + 5 * 60_000 };
+  await todayPage.page.route("**/api/today/pause", async (route) => {
+    pauseWrites++;
+    assert.equal(route.request().method(), "POST");
+    assert.equal(route.request().headers()["x-panel-write"], "1");
+    todayPage.send({
+      type: "update",
+      topic: "today:tracker",
+      now: pauseAt,
+      data: { ...health, current: null },
+    });
+    todayPage.send({ type: "update", topic: "today:focus", now: pauseAt, data: rest });
+    await route.fulfill({ json: { result: "ok" } });
+  });
+  todayPage.send({ type: "update", topic: "today:focus", now: pauseAt, data: tasks.focus });
+  await hero.getByText("建议休息", { exact: true }).waitFor();
+  assert.match(await number.innerText(), /27\s*\/ 25 分钟/);
+  assert.match(await hero.innerText(), /正在计时：示例任务 3/);
+  assert.equal(pauseWrites, 0);
+  await screenshot(todayPage.page, "today-advisory-overtime");
+  await hero.getByRole("button", { name: "暂停", exact: true }).click();
+  await hero.getByText("已休息", { exact: true }).waitFor();
+  assert.equal(pauseWrites, 1);
+  todayPage.send({ type: "update", topic: "today:focus", now: rest.endsAt, data: rest });
+  await hero.getByText("可以继续", { exact: true }).waitFor();
+  assert.match(await number.innerText(), /5\s*\/ 5 分钟/);
+  assert.equal(pauseWrites, 1);
   await todayPage.disconnect();
   await todayPage.page.getByText("⚠ 连接断开", { exact: true }).waitFor();
   assert.equal(

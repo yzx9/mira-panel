@@ -24,12 +24,17 @@ test("upcoming task window is exclusive at start and inclusive at ten minutes", 
   );
 });
 
-test("clock readout clamps elapsed minutes to the authoritative deadline", () => {
-  const focus = { phase: "work" as const, startedAt: now, endsAt: now + 25 * 60_000 };
-  assert.deepEqual(focusReadout(focus, now + 9 * 60_000 + 59_999), {
-    elapsed: 9,
+test("focus and break targets remind without capping elapsed time", () => {
+  const work = { phase: "work" as const, startedAt: now, endsAt: now + 25 * 60_000 };
+  assert.deepEqual(focusReadout(work, work.endsAt - 1), {
+    elapsed: 24,
     target: 25,
     label: "已专注",
+    advice: null,
   });
-  assert.equal(focusReadout(focus, now + 30 * 60_000).elapsed, 25);
+  assert.equal(focusReadout(work, work.endsAt).advice, "建议休息");
+  assert.equal(focusReadout(work, now + 27 * 60_000).elapsed, 27);
+  const rest = { phase: "break" as const, startedAt: now, endsAt: now + 5 * 60_000 };
+  assert.equal(focusReadout(rest, rest.endsAt - 1).advice, null);
+  assert.equal(focusReadout(rest, rest.endsAt).advice, "可以继续");
 });

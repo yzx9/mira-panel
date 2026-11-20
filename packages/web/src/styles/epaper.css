@@ -681,12 +681,14 @@ main.today-main {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.focus-stop {
+.focus-controls {
   position: absolute;
   top: 30px;
   right: 50px;
+  display: flex;
+  gap: 16px;
 }
-.focus-stop,
+.focus-controls button,
 .focus-reminder button {
   min-height: 56px;
   padding: 8px 20px;

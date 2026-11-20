@@ -7,7 +7,7 @@ import {
 import { TaskApiError, type TaskApi } from "./data/superProductivity.ts";
 
 export const IDLE_FOCUS: FocusState = { phase: "idle", startedAt: null, endsAt: null };
-export type TaskAction = { kind: "start" | "done"; id: string } | { kind: "stop" };
+export type TaskAction = { kind: "start" | "done"; id: string } | { kind: "pause" | "stop" };
 export type ActionResult =
   | "ok"
   | "locked"
@@ -24,83 +24,29 @@ interface FocusDeps {
   locked: () => boolean;
   publish: () => void;
   now?: () => number;
-  schedule?: (callback: () => void, delay: number) => () => void;
   workMs?: number;
   breakMs?: number;
 }
 
 export function createFocus(deps: FocusDeps) {
   const now = deps.now ?? Date.now;
-  const schedule =
-    deps.schedule ??
-    ((callback, delay) => {
-      const timer = setTimeout(callback, delay);
-      timer.unref();
-      return () => clearTimeout(timer);
-    });
   let state = IDLE_FOCUS;
-  let generation = 0;
-  let cancel: (() => void) | undefined;
-  let owner: string | null = null;
-  let tail = Promise.resolve();
   let pending: { key: string; result: Promise<ActionResult> } | undefined;
 
-  function serialize<T>(fn: () => Promise<T>): Promise<T> {
-    const run = tail.then(fn);
-    tail = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
-  }
-
   function set(phase: FocusState["phase"], duration?: number) {
-    cancel?.();
-    const version = ++generation;
+    // The target is display-only: neither it nor a refresh may change SP tracking.
     const startedAt = duration === undefined ? null : now();
     const endsAt = startedAt === null ? null : startedAt + duration!;
     state = { phase, startedAt, endsAt };
-    if (endsAt !== null) {
-      cancel = schedule(
-        () => {
-          void serialize(() => expire(version));
-        },
-        Math.max(0, endsAt - now()),
-      );
-    }
     deps.publish();
-  }
-
-  async function expire(version: number): Promise<void> {
-    if (version !== generation) return;
-    if (state.phase === "break") {
-      set("idle");
-      return;
-    }
-    if (state.phase !== "work") return;
-    try {
-      const current = await deps.readCurrent();
-      // SP has no conditional stop. Check ownership immediately before the
-      // single attempt and never stop a task started independently in SP.
-      if (owner && current?.id === owner) {
-        await deps.api.stop();
-        if (await deps.readCurrent()) {
-          set("uncertain");
-          return;
-        }
-      }
-      set("break", deps.breakMs ?? FOCUS_BREAK_MS);
-    } catch {
-      set("uncertain");
-    } finally {
-      owner = null;
-    }
   }
 
   async function execute(action: TaskAction): Promise<ActionResult> {
     if (deps.locked()) return "locked";
-    if (state.endsAt !== null && state.endsAt <= now()) await expire(generation);
-    if (action.kind !== "stop" && !(await deps.canSelect(action.id))) return "unavailable";
+    if (action.kind === "pause" && state.phase !== "work") {
+      return state.phase === "break" ? "ok" : "unavailable";
+    }
+    if ("id" in action && !(await deps.canSelect(action.id))) return "unavailable";
     if (deps.locked()) return "locked";
     if (action.kind === "done") {
       try {
@@ -120,7 +66,6 @@ export function createFocus(deps: FocusDeps) {
       else await deps.api.stop();
     } catch (err) {
       if (!(err instanceof TaskApiError) || err.uncertain) {
-        owner = null;
         set("uncertain");
         await deps.readCurrent().catch(() => null);
         return "uncertain";
@@ -135,19 +80,17 @@ export function createFocus(deps: FocusDeps) {
         current &&
         (current.id === action.id || current.parentId === action.id)
       ) {
-        owner = current.id;
         if (state.phase !== "work") set("work", deps.workMs ?? FOCUS_WORK_MS);
         return "ok";
       }
-      if (action.kind === "stop" && !current) {
-        owner = null;
-        set("idle");
+      if (action.kind !== "start" && !current) {
+        if (action.kind === "pause") set("break", deps.breakMs ?? FOCUS_BREAK_MS);
+        else set("idle");
         return "ok";
       }
     } catch {
       // Acknowledged writes may have landed even if their readback failed.
     }
-    owner = null;
     set("uncertain");
     return "refresh-failed";
   }
@@ -157,7 +100,7 @@ export function createFocus(deps: FocusDeps) {
     execute(action: TaskAction): Promise<ActionResult> {
       const key = `${action.kind}:${"id" in action ? action.id : ""}`;
       if (pending) return pending.key === key ? pending.result : Promise.resolve("busy");
-      const result = serialize(() => execute(action)).finally(() => {
+      const result = execute(action).finally(() => {
         pending = undefined;
       });
       pending = { key, result };

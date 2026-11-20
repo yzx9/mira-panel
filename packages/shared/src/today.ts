@@ -10,11 +10,17 @@ export function focusReadout(focus: FocusState, now: number) {
       ? focus.endsAt - focus.startedAt
       : FOCUS_WORK_MS;
   const elapsed =
-    focus.startedAt === null
-      ? 0
-      : Math.floor(Math.max(0, Math.min(now - focus.startedAt, targetMs)) / 60_000);
+    focus.startedAt === null ? 0 : Math.floor(Math.max(0, now - focus.startedAt) / 60_000);
   const label = focus.phase === "work" ? "已专注" : focus.phase === "break" ? "已休息" : "番茄钟";
-  return { elapsed, target: Math.ceil(targetMs / 60_000), label };
+  const reached = focus.endsAt !== null && now >= focus.endsAt;
+  const advice = !reached
+    ? null
+    : focus.phase === "work"
+      ? "建议休息"
+      : focus.phase === "break"
+        ? "可以继续"
+        : null;
+  return { elapsed, target: Math.ceil(targetMs / 60_000), label, advice };
 }
 
 export function upcomingTask(rows: readonly TodayTask[], currentId: string | null, now: number) {

@@ -67,9 +67,15 @@ export function createApp(deps: AppDeps): Hono {
   const taskWrite = (kind: TaskAction["kind"]) => async (c: Context) => {
     if (deps.lock.isLocked()) return c.text("Panel is locked", 403);
     if (c.req.header("X-Panel-Write") !== "1") return c.text("Missing X-Panel-Write header", 400);
-    const id = c.req.param("id");
-    if (kind !== "stop" && !validTaskId(id)) return c.text("Bad task id", 400);
-    const result = await deps.focus.execute(kind === "stop" ? { kind } : { kind, id: id! });
+    let action: TaskAction;
+    if (kind === "start" || kind === "done") {
+      const id = c.req.param("id");
+      if (!validTaskId(id)) return c.text("Bad task id", 400);
+      action = { kind, id };
+    } else {
+      action = { kind };
+    }
+    const result = await deps.focus.execute(action);
     if (result === "locked") return c.text("Panel is locked", 403);
     if (result === "busy") return c.json({ result }, 409);
     if (result === "unavailable" || result === "uncertain") return c.json({ result }, 502);
@@ -77,6 +83,7 @@ export function createApp(deps: AppDeps): Hono {
   };
   app.post("/api/today/tasks/:id/done", taskWrite("done"));
   app.post("/api/today/tasks/:id/start", taskWrite("start"));
+  app.post("/api/today/pause", taskWrite("pause"));
   app.post("/api/today/stop", taskWrite("stop"));
 
   // Lock transitions, same registration position and CSRF story as the write

@@ -16,7 +16,7 @@ const props = defineProps<{
   now: number;
   blocked: boolean;
 }>();
-const emit = defineEmits<{ action: [kind: "done" | "start" | "stop", id?: string] }>();
+const emit = defineEmits<{ action: [kind: "done" | "start" | "pause" | "stop", id?: string] }>();
 const rows = computed(() => props.today.rows ?? []);
 const page = ref(1);
 const total = computed(() => Math.max(1, Math.ceil(rows.value.length / TODAY_PAGE_ROWS)));
@@ -49,19 +49,22 @@ function turn(delta: number): void {
     </h1>
     <p class="focus-meta">
       <b>{{ readout.label }}</b>
+      <b v-if="readout.advice" class="focus-advice">{{ readout.advice }}</b>
       <span
         >{{ trackerLabel
         }}<template v-if="tracker.current">：{{ tracker.current.title }}</template></span
       >
     </p>
-    <button
-      v-if="stopVisible"
-      class="focus-stop"
-      :disabled="!trackingAvailable"
-      @click="emit('action', 'stop')"
-    >
-      停止
-    </button>
+    <div v-if="stopVisible" class="focus-controls">
+      <button
+        v-if="focus.phase === 'work'"
+        :disabled="!trackingAvailable"
+        @click="emit('action', 'pause')"
+      >
+        暂停
+      </button>
+      <button :disabled="!trackingAvailable" @click="emit('action', 'stop')">停止</button>
+    </div>
     <div class="focus-reminder" role="status">
       <template v-if="reminder">
         <p><b>即将开始</b> {{ reminder.label }}</p>

@@ -132,6 +132,7 @@ export interface TrackerState extends Health {
 export interface FocusState {
   phase: "idle" | "work" | "break" | "uncertain";
   startedAt: number | null;
+  /** Advisory phase target, never an automatic stop or resume. */
   endsAt: number | null;
 }
 

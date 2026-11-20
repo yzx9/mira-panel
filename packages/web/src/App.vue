@@ -120,13 +120,15 @@ async function onPinSubmit(pin: string): Promise<void> {
 
 const taskPending = ref(false);
 
-async function onTaskAction(kind: "done" | "start" | "stop", id?: string): Promise<void> {
+async function onTaskAction(kind: "done" | "start" | "pause" | "stop", id?: string): Promise<void> {
   if (locked.value || taskPending.value || connectionNotice.value) return;
   taskPending.value = true;
   taskNotice.value = null;
   try {
     const path =
-      kind === "stop" ? "/api/today/stop" : `/api/today/tasks/${encodeURIComponent(id!)}/${kind}`;
+      kind === "pause" || kind === "stop"
+        ? `/api/today/${kind}`
+        : `/api/today/tasks/${encodeURIComponent(id!)}/${kind}`;
     const res = await fetch(path, { method: "POST", headers: { "X-Panel-Write": "1" } });
     const result = (await res.json().catch(() => null))?.result;
     taskNotice.value =

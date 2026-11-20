@@ -36,6 +36,7 @@ import { fetchTavilyUsage } from "./data/tavily.ts";
 import { fetchGlmQuota, fetchGlmUsage, type GlmQuotaBody, type UsageRaw } from "./data/usage.ts";
 import { taskApi, type TodayBody } from "./data/superProductivity.ts";
 import { createFocus, IDLE_FOCUS } from "./focus.ts";
+import { openFocusStore } from "./focusStore.ts";
 import type { LockView } from "./lock.ts";
 import { noteClientViewportValues } from "./viewport.ts";
 
@@ -469,8 +470,9 @@ const MIN = 60_000;
  *   codex — 5min / 15min locked: the rate-limit windows roll slowly and each
  *   fetch spawns one stdio app-server round; the 1min floor keeps refresh
  *   bursts from respawning the CLI process back-to-back */
-export function createPanelServices(build: string, lockView: LockView) {
+export async function createPanelServices(build: string, lockView: LockView) {
   const focus = createFocus({
+    store: await openFocusStore(),
     api: taskApi,
     async readCurrent() {
       const tracker = payloadFor("today:tracker", await hub.forceRefresh("tracker"));

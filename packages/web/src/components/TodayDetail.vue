@@ -78,7 +78,7 @@ function turn(delta: number): void {
     <table class="rows">
       <tbody>
         <tr v-if="visible.length === 0">
-          <td class="empty" colspan="4">{{ today.rows === null ? "无法读取待办" : "暂无待办" }}</td>
+          <td class="empty" colspan="5">{{ today.rows === null ? "无法读取待办" : "暂无待办" }}</td>
         </tr>
         <tr v-for="task in visible" :key="task.id">
           <td>
@@ -92,7 +92,14 @@ function turn(delta: number): void {
             <span :title="task.title">{{ task.title }}</span>
           </td>
           <td class="today-when">{{ task.when }}</td>
-          <td>
+          <td
+            class="today-effort"
+            title="累计用时 / 预计用时"
+            :aria-label="`累计用时 / 预计用时：${task.effort}`"
+          >
+            {{ task.effort }}
+          </td>
+          <td class="today-control">
             <button
               v-if="tracker.current?.id !== task.id"
               :disabled="!today.ok || !trackingAvailable"

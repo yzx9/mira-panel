@@ -132,15 +132,17 @@ async function onTaskAction(kind: "done" | "start" | "pause", id?: string): Prom
     taskNotice.value =
       result === "ok"
         ? null
-        : result === "refresh-failed"
-          ? "操作已提交，状态尚未确认"
-          : result === "uncertain"
-            ? "操作结果未确认，请查看 SP"
-            : res.status === 403
-              ? "面板已锁定"
-              : res.status === 409
-                ? "另一操作正在处理"
-                : "操作失败，请检查 SP";
+        : result === "save-failed"
+          ? "操作已生效，但番茄状态未保存"
+          : result === "refresh-failed"
+            ? "操作已提交，状态尚未确认"
+            : result === "uncertain"
+              ? "操作结果未确认，请查看 SP"
+              : res.status === 403
+                ? "面板已锁定"
+                : res.status === 409
+                  ? "另一操作正在处理"
+                  : "操作失败，请检查 SP";
   } catch {
     taskNotice.value = "操作结果未确认，请查看 SP";
   } finally {

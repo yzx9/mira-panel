@@ -14,7 +14,8 @@ export type ActionResult =
   | "busy"
   | "unavailable"
   | "uncertain"
-  | "refresh-failed";
+  | "refresh-failed"
+  | "save-failed";
 
 interface FocusDeps {
   api: Pick<TaskApi, "start" | "stop" | "done">;
@@ -23,6 +24,7 @@ interface FocusDeps {
   canSelect: (id: string) => Promise<boolean>;
   locked: () => boolean;
   publish: () => void;
+  store?: { initial: FocusState; save(state: FocusState): Promise<void> };
   now?: () => number;
   workMs?: number;
   breakMs?: number;
@@ -30,7 +32,8 @@ interface FocusDeps {
 
 export function createFocus(deps: FocusDeps) {
   const now = deps.now ?? Date.now;
-  let state = IDLE_FOCUS;
+  let state = deps.store?.initial ?? IDLE_FOCUS;
+  let saved = state;
   let pending: { key: string; result: Promise<ActionResult> } | undefined;
 
   function set(phase: FocusState["phase"], duration?: number) {
@@ -103,9 +106,23 @@ export function createFocus(deps: FocusDeps) {
     execute(action: TaskAction): Promise<ActionResult> {
       const key = `${action.kind}:${"id" in action ? action.id : ""}`;
       if (pending) return pending.key === key ? pending.result : Promise.resolve("busy");
-      const result = execute(action).finally(() => {
-        pending = undefined;
-      });
+      const result = execute(action)
+        .then(async (outcome): Promise<ActionResult> => {
+          if (deps.store && saved !== state) {
+            try {
+              await deps.store.save(state);
+              saved = state;
+            } catch {
+              // SP may already have accepted the command; never replay it to retry a save.
+              console.warn("[mira-panel] Cannot save focus snapshot");
+              if (outcome === "ok") return "save-failed";
+            }
+          }
+          return outcome;
+        })
+        .finally(() => {
+          pending = undefined;
+        });
       pending = { key, result };
       return result;
     },

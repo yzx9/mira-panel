@@ -426,6 +426,7 @@ try {
     depth: i === 2 ? 1 : 0,
     scheduledAt: i === 5 ? now + 11 * 60_000 : null,
     when: i === 5 ? "18:11" : "",
+    effort: i === 5 ? "1h30m/—" : "20m/1h",
   }));
   tasks.today.count = tasks.today.rows.length;
   tasks.tracker.current = { id: "task-3", title: "示例任务 3" };
@@ -436,6 +437,9 @@ try {
   const before = await first.boundingBox();
   const taskRows = todayPage.page.locator(".today-list tbody tr");
   assert.equal(await taskRows.count(), 10);
+  assert.equal(await first.locator(".today-effort").innerText(), "20m/1h");
+  assert.equal(await taskRows.nth(5).locator(".today-when").innerText(), "18:11");
+  assert.equal(await taskRows.nth(5).locator(".today-effort").innerText(), "1h30m/—");
   assert.ok(before.height >= 110);
   const last = await taskRows.last().boundingBox();
   const list = await todayPage.page.locator(".today-list").boundingBox();

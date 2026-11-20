@@ -4,6 +4,19 @@ export const FOCUS_WORK_MS = 25 * 60_000;
 export const FOCUS_BREAK_MS = 5 * 60_000;
 export const TODAY_PAGE_ROWS = 10;
 
+/** SP durations are milliseconds; a zero estimate means no estimate was set. */
+export function taskEffortLabel(spent: unknown, estimate: unknown): string {
+  function compact(ms: unknown): string {
+    if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "—";
+    if (ms > 0 && ms < 60_000) return "<1m";
+    const minutes = Math.floor(ms / 60_000);
+    if (minutes < 60) return `${minutes}m`;
+    const remainder = minutes % 60;
+    return `${Math.floor(minutes / 60)}h${remainder ? `${remainder}m` : ""}`;
+  }
+  return `${compact(spent)}/${estimate === 0 ? "—" : compact(estimate)}`;
+}
+
 export function focusReadout(focus: FocusState, now: number) {
   const targetMs =
     focus.startedAt !== null && focus.endsAt !== null

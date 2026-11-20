@@ -35,6 +35,16 @@ test("Today follows the saved root and child order, without dropping unsorted or
   assert.equal("notes" in rows[3]!, false);
 });
 
+test("Today reports cumulative SP time, not just today's work log", () => {
+  const m = 60_000;
+  const { rows } = orderToday(
+    [task("a", { timeSpent: 20 * m, timeEstimate: 60 * m, timeSpentOnDay: { "2026-11-20": m } })],
+    [],
+  );
+  assert.equal(rows?.[0]?.effort, "20m/1h");
+  assert.equal("timeSpentOnDay" in rows![0]!, false);
+});
+
 test("SP sends only bounded writes, rotates credentials per call, and does not follow redirects", async () => {
   const calls: {
     path: string;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { focusReadout, upcomingTask } from "./today.ts";
+import { focusReadout, taskEffortLabel, upcomingTask } from "./today.ts";
 
 const now = 1_800_000_000_000;
 const task = (id: string, minutes: number) => ({
@@ -8,7 +8,18 @@ const task = (id: string, minutes: number) => ({
   title: id,
   depth: 0,
   when: "14:00",
+  effort: "0m/—",
   scheduledAt: now + minutes * 60_000,
+});
+
+test("task effort shows minutes, hours, overruns and missing estimates compactly", () => {
+  const m = 60_000;
+  assert.equal(taskEffortLabel(20 * m, 60 * m), "20m/1h");
+  assert.equal(taskEffortLabel(90 * m, 45 * m), "1h30m/45m");
+  assert.equal(taskEffortLabel(0, 0), "0m/—");
+  assert.equal(taskEffortLabel(999, null), "<1m/—");
+  assert.equal(taskEffortLabel(undefined, 60 * m), "—/1h");
+  assert.equal(taskEffortLabel(-1, Infinity), "—/—");
 });
 
 test("upcoming task window is exclusive at start and inclusive at ten minutes", () => {

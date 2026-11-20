@@ -735,11 +735,17 @@ main.today-main {
 .today-list td:first-child:not([colspan]) {
   width: 62px;
 }
-.today-list td:nth-child(3) {
+.today-list .today-when {
   width: 130px;
   text-align: right;
 }
-.today-list td:nth-child(4) {
+.today-list .today-effort {
+  width: 240px;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.today-list .today-control {
   width: 112px;
   text-align: right;
 }
@@ -759,6 +765,7 @@ main.today-main {
   padding-left: 36px;
 }
 .today-when,
+.today-effort,
 .today-tracking {
   white-space: nowrap;
   font-size: 24px;

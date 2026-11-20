@@ -55,7 +55,7 @@ try {
 // The lock is shared by the app (routes, SSR) and the hub (cadence,
 // transition broadcast) — one instance, one source of truth.
 const lock = await createLock({ file: defaultLeasesFile() });
-const { hub, focus } = createPanelServices(build, lock);
+const { hub, focus } = await createPanelServices(build, lock);
 const app = createApp({
   build,
   hub,

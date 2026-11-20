@@ -45,7 +45,7 @@ const vite = await createViteServer({
 // transition broadcast) — one instance, one source of truth. Same runtime
 // file as prod, so dev restarts keep the unlock too.
 const lock = await createLock({ file: defaultLeasesFile() });
-const { hub, focus } = createPanelServices(build, lock);
+const { hub, focus } = await createPanelServices(build, lock);
 const app = createApp({
   build,
   hub,

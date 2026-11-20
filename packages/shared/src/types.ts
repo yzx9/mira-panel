@@ -118,6 +118,7 @@ export interface TodayTask extends CurrentTask {
   depth: number;
   scheduledAt: number | null;
   when: string;
+  effort: string;
 }
 
 export interface TodayState extends Health {

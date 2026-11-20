@@ -1,6 +1,6 @@
 import { Agent as HttpAgent, request as httpRequest } from "node:http";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
-import { fmtTime, type CurrentTask, type TodayTask } from "@mira-panel/shared";
+import { fmtTime, taskEffortLabel, type CurrentTask, type TodayTask } from "@mira-panel/shared";
 import { panelSecret } from "../secrets.ts";
 
 export interface TodayBody {
@@ -62,6 +62,7 @@ export function orderToday(tasks: unknown, tags: unknown): TodayBody {
           title,
           scheduledAt,
           when: scheduledAt === null ? "" : fmtTime(new Date(scheduledAt)),
+          effort: taskEffortLabel(t.timeSpent, t.timeEstimate),
           done: t.isDone === true,
           parent: validTaskId(t.parentId) ? t.parentId : null,
           children: Array.isArray(t.subTaskIds) ? t.subTaskIds.filter(validTaskId) : [],
@@ -76,7 +77,15 @@ export function orderToday(tasks: unknown, tags: unknown): TodayBody {
     const t = byId.get(id);
     if (!t || visited.has(id)) return;
     visited.add(id);
-    if (!t.done) rows.push({ id, title: t.title, scheduledAt: t.scheduledAt, when: t.when, depth });
+    if (!t.done)
+      rows.push({
+        id,
+        title: t.title,
+        scheduledAt: t.scheduledAt,
+        when: t.when,
+        effort: t.effort,
+        depth,
+      });
     for (const child of t.children)
       if (byId.get(child)?.parent === id) append(child, Math.min(depth + 1, 1));
   }

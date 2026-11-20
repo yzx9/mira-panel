@@ -63,6 +63,9 @@ function fixture(store?: Awaited<ReturnType<typeof openFocusStore>>) {
     lock: () => {
       locked = true;
     },
+    unlock: () => {
+      locked = false;
+    },
     loseReadbackOnStop: () => {
       loseReadbackOnStop = true;
     },
@@ -104,6 +107,102 @@ test("XDG snapshots restore work and break across restart without SP writes", as
     await writeFile(file, invalid);
     assert.equal((await openFocusStore(file)).initial.phase, "idle");
   }
+});
+
+test("explicit lock stops the active task once and persists a review through restart", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "mira-focus-review-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = defaultFocusFile(dir);
+  const f = fixture(await openFocusStore(file));
+  await f.focus.execute({ kind: "start", id: "A" });
+  f.at(12);
+  f.lock();
+  await Promise.all([f.focus.leave(), f.focus.leave()]);
+  assert.equal(f.focus.snapshot().phase, "idle");
+  assert.equal(f.tracked(), null);
+  assert.deepEqual(f.worklog, [["A", 12 * 60_000]]);
+  assert.equal(f.calls().stops, 1);
+  const review = { status: "pending", taskTitle: "A", startedAt: 12 * 60_000, endedAt: null };
+  assert.deepEqual(f.focus.snapshot().review, review);
+  assert.equal(await f.focus.execute({ kind: "review", startedAt: review.startedAt }), "locked");
+
+  const next = fixture(await openFocusStore(file));
+  next.lock();
+  await next.focus.leave(); // a restored open interval never replays the stop
+  next.at(30);
+  next.unlock();
+  await next.focus.returned();
+  assert.deepEqual(next.focus.snapshot().review, { ...review, endedAt: 30 * 60_000 });
+  const reopened = fixture(await openFocusStore(file));
+  assert.deepEqual(reopened.focus.snapshot(), next.focus.snapshot());
+  assert.deepEqual(next.calls(), { starts: 0, stops: 0, done: 0 });
+  assert.equal(await next.focus.execute({ kind: "review", startedAt: 1 }), "unavailable");
+  assert.equal(await next.focus.execute({ kind: "review", startedAt: review.startedAt }), "ok");
+  assert.equal((await openFocusStore(file)).initial.reviews, undefined);
+  assert.deepEqual(next.calls(), { starts: 0, stops: 0, done: 0 });
+});
+
+test("consecutive absences stay separate until each has been reviewed", async () => {
+  const f = fixture();
+  for (const [minute, id] of [
+    [10, "A"],
+    [40, "B"],
+  ] as const) {
+    f.at(minute - 1);
+    await f.focus.execute({ kind: "start", id });
+    f.at(minute);
+    f.lock();
+    await f.focus.leave();
+    f.at(minute + 15);
+    f.unlock();
+    await f.focus.returned();
+  }
+  assert.equal(f.focus.snapshot().review?.taskTitle, "A");
+  assert.equal(await f.focus.execute({ kind: "review", startedAt: 10 * 60_000 }), "ok");
+  assert.deepEqual(f.focus.snapshot().review, {
+    startedAt: 40 * 60_000,
+    endedAt: 55 * 60_000,
+    status: "pending",
+    taskTitle: "B",
+  });
+  assert.deepEqual(f.calls(), { starts: 2, stops: 2, done: 0 });
+});
+
+test("away without an active task does not stop SP or create a review", async () => {
+  const f = fixture();
+  f.lock();
+  await f.focus.leave();
+  f.unlock();
+  await f.focus.returned();
+  assert.equal(f.focus.snapshot().review, undefined);
+  assert.equal(f.calls().stops, 0);
+});
+
+test("unconfirmed stop leaves a manual review and does not retry", async () => {
+  const f = fixture();
+  f.setExternalTask("external");
+  f.loseReadbackOnStop();
+  f.lock();
+  await f.focus.leave();
+  f.unlock();
+  await f.focus.returned();
+  assert.equal(f.focus.snapshot().review?.status, "check-sp");
+  assert.equal(f.focus.snapshot().phase, "idle");
+  assert.deepEqual(f.calls(), { starts: 0, stops: 1, done: 0 });
+});
+
+test("an immediate return does not send a delayed stop into a new unlocked session", async () => {
+  const f = fixture();
+  await f.focus.execute({ kind: "start", id: "A" });
+  f.at(12);
+  f.lock();
+  const leave = f.focus.leave();
+  f.unlock();
+  const back = f.focus.returned();
+  await Promise.all([leave, back]);
+  assert.equal(f.focus.snapshot().review?.status, "check-sp");
+  assert.equal(f.calls().stops, 0);
+  assert.equal(f.tracked(), "A");
 });
 
 test("a save failure reports the persistence problem without replaying the SP action", async () => {

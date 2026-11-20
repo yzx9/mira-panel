@@ -10,7 +10,7 @@ import type { Context } from "hono";
 import type { PanelState, TabId } from "@mira-panel/shared";
 
 import { validTaskId } from "./data/superProductivity.ts";
-import type { FocusController, TaskAction } from "./focus.ts";
+import { IDLE_FOCUS, type FocusController, type TaskAction } from "./focus.ts";
 import type { Hub } from "./hub.ts";
 import type { LockModule } from "./lock.ts";
 import { serveStatic, type StaticResult } from "./staticFiles.ts";
@@ -27,7 +27,7 @@ export type RenderPage = (
 export interface AppDeps {
   build: string;
   hub: Hub;
-  focus: Pick<FocusController, "execute">;
+  focus: Pick<FocusController, "execute" | "leave" | "returned">;
   /** Server-authoritative lock: the single seam pages, the write route and
    *  the hub cadence all read. */
   lock: LockModule;
@@ -45,6 +45,11 @@ function toArrayBuffer(body: Uint8Array | string): ArrayBuffer | string {
 
 export function createApp(deps: AppDeps): Hono {
   const app = new Hono();
+  const returned = (locked: boolean) => {
+    if (!locked) void deps.focus.returned();
+  };
+  deps.lock.onChange(returned);
+  returned(deps.lock.isLocked());
 
   // Strip response bodies from HEAD: the old send() wrote the Content-Length
   // of the GET body but an empty payload, and curl -I / watchdogs rely on it.
@@ -72,6 +77,12 @@ export function createApp(deps: AppDeps): Hono {
       const id = c.req.param("id");
       if (!validTaskId(id)) return c.text("Bad task id", 400);
       action = { kind, id };
+    } else if (kind === "review") {
+      const startedAt: unknown = (await c.req.json().catch(() => null))?.startedAt;
+      if (typeof startedAt !== "number" || !Number.isSafeInteger(startedAt) || startedAt < 0) {
+        return c.text("Bad review timestamp", 400);
+      }
+      action = { kind, startedAt };
     } else {
       action = { kind };
     }
@@ -84,13 +95,15 @@ export function createApp(deps: AppDeps): Hono {
   app.post("/api/today/tasks/:id/done", taskWrite("done"));
   app.post("/api/today/tasks/:id/start", taskWrite("start"));
   app.post("/api/today/pause", taskWrite("pause"));
+  app.post("/api/today/review", taskWrite("review"));
 
   // Lock transitions, same registration position and CSRF story as the write
   // route above. lockAll is idempotent; unlockWithPin owns the failure
   // ladder, so bursts are throttled here rather than at the route.
   app.post("/api/lock", async (c) => {
     if (c.req.header("X-Panel-Write") !== "1") return c.text("Missing X-Panel-Write header", 400);
-    await deps.lock.lockAll();
+    const wasUnlocked = !deps.lock.isLocked();
+    await Promise.all([deps.lock.lockAll(), wasUnlocked ? deps.focus.leave() : undefined]);
     return c.json({ ok: true });
   });
 
@@ -126,7 +139,7 @@ export function createApp(deps: AppDeps): Hono {
     }
     if (typeof body.key !== "string" || typeof body.present !== "boolean")
       return c.text("Bad body", 400);
-    const result = await deps.lock.setPresence(body.key, body.present);
+    const result = await deps.lock.setPresence(body.key, body.present, () => deps.focus.leave());
     if (result.ok) return c.json({ ok: true });
     return c.text(
       result.reason === "wrong" ? "Wrong device key" : "Device key not configured",
@@ -153,12 +166,12 @@ export function createApp(deps: AppDeps): Hono {
     // A locked panel only ever shows the clock: the data tabs redirect there,
     // so the lock holds at the URL level too, not just the rail's click guard.
     if (locked && tab !== "clock") return c.redirect("/");
-    const state = await stateFor(deps.hub, tab, deps.build);
+    const state = await stateFor(deps.hub, tab, deps.build, () => deps.lock.isLocked());
     // A lease can expire during the desktop round trip.
-    if (tab !== "clock" && deps.lock.isLocked()) return c.redirect("/");
-    return c.html(
-      await deps.renderPage(tab, state, deps.lock.isLocked(), deps.lock.pinConfigured()),
-    );
+    const nowLocked = deps.lock.isLocked();
+    if (nowLocked && tab !== "clock") return c.redirect("/");
+    if (nowLocked) state.focus = IDLE_FOCUS;
+    return c.html(await deps.renderPage(tab, state, nowLocked, deps.lock.pinConfigured()));
   };
   const clockPage = page("clock");
   app.get("/", clockPage);

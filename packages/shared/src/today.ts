@@ -36,6 +36,12 @@ export function focusReadout(focus: FocusState, now: number) {
   return { elapsed, target: Math.ceil(targetMs / 60_000), label, advice };
 }
 
+export function focusReviewMinutes({ startedAt, endedAt }: NonNullable<FocusState["review"]>) {
+  if (endedAt === null) return null;
+  const elapsed = Math.max(0, endedAt - startedAt);
+  return elapsed < 60_000 ? "<1" : String(Math.floor(elapsed / 60_000));
+}
+
 export function upcomingTask(rows: readonly TodayTask[], currentId: string | null, now: number) {
   let next: TodayTask | undefined;
   let nearest = 10 * 60_000;

@@ -56,16 +56,19 @@ function codexSlice(tab: TabId, c: AnySourceState): CodexState {
  *  in-flight round); the rest embeds the last-known state when there is
  *  one. `now` is stamped after the reads so countdowns are pure functions
  *  of (resetMs, now) — hydration-exact by construction. */
-export async function stateFor(hub: Hub, tab: TabId, build: string): Promise<PanelState> {
+export async function stateFor(
+  hub: Hub,
+  tab: TabId,
+  build: string,
+  isLocked: () => boolean,
+): Promise<PanelState> {
   const reads: Partial<Record<SourceName, Promise<AnySourceState>>> = {
     "glm-quota": hub.get("glm-quota"),
     codex: hub.get("codex"), // every tab's rail carries the OpenAI weekly readout
     today: hub.get("today"),
   };
-  if (tab === "today") {
-    reads.tracker = hub.get("tracker");
-    reads.focus = hub.get("focus");
-  }
+  if (!isLocked()) reads.focus = hub.get("focus");
+  if (tab === "today") reads.tracker = hub.get("tracker");
   if (tab === "glm") {
     reads["glm-usage"] = hub.get("glm-usage");
     reads.deepseek = hub.get("deepseek");
@@ -88,7 +91,10 @@ export async function stateFor(hub: Hub, tab: TabId, build: string): Promise<Pan
         ? payloadFor("today:full", s.today!)
         : { ...payloadFor("today:counts", s.today!), rows: null },
     tracker: payloadFor("today:tracker", s.tracker ?? NEVER),
-    focus: payloadFor("today:focus", s.focus ?? NEVER),
+    focus: payloadFor(
+      tab === "today" ? "today:focus" : "today:focus-rail",
+      (isLocked() ? null : s.focus) ?? NEVER,
+    ),
     deepseek: payloadFor(
       "deepseek",
       s.deepseek ?? hub.peek("deepseek") ?? NEVER,

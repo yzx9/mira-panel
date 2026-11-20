@@ -4,9 +4,8 @@
 // actually renders, the hub fetches exactly the upstream sources behind
 // those topics at each source's own cadence, and nothing else is fetched
 // or sent. Topics are finer than sources on purpose — the clock tab's rail
-// needs only the GLM 5-hour pool and the Today count, so the quota walk
-// happens but the model/tool usage endpoints are never called, and the
-// payload is a few dozen bytes instead of the full slices.
+// needs the small rail slices, not task details or model/tool usage. Both
+// focus topics read the same local timer, with task details omitted off Today.
 
 import type {
   CodexState,
@@ -32,15 +31,24 @@ export type TopicId =
   | "today:full" // count + hand-ordered rows
   | "today:counts" // count only — the rail preview on other tabs
   | "today:tracker"
-  | "today:focus"
+  | "today:focus" // full focus state, including the review's task title
+  | "today:focus-rail" // timer and review interval, no task title
   | "deepseek" // balance card (GLM tab)
   | "tavily"; // credits card (GLM tab)
 
 /** What each tab declares on connect. Static for a page's lifetime — a tab
  *  switch is a full navigation, so the set never changes mid-connection. */
 export const TOPICS_FOR_TAB: Record<TabId, readonly TopicId[]> = {
-  clock: ["glm:rail", "codex:rail", "today:counts"],
-  glm: ["glm:quota", "glm:usage", "codex:full", "today:counts", "deepseek", "tavily"],
+  clock: ["glm:rail", "codex:rail", "today:counts", "today:focus-rail"],
+  glm: [
+    "glm:quota",
+    "glm:usage",
+    "codex:full",
+    "today:counts",
+    "today:focus-rail",
+    "deepseek",
+    "tavily",
+  ],
   today: ["glm:rail", "codex:rail", "today:full", "today:tracker", "today:focus"],
 };
 
@@ -76,6 +84,7 @@ export interface TopicPayloadMap {
   "today:full": TodayState;
   "today:tracker": TrackerState;
   "today:focus": FocusState;
+  "today:focus-rail": FocusState;
   "today:counts": Omit<TodayState, "rows">;
   deepseek: DeepSeekState;
   tavily: TavilyState;

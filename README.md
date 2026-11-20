@@ -76,7 +76,7 @@ README，出现在电子纸上就是噪声。
 
 - **tab 是普通链接**（`/`、`/glm`、`/today`）：切换 = 一次 SSR 请求，无前端路由、无 vue-router
 - **rail 里的预览刻意极简**：时钟只显示当前时间，LLM 标题下两列并排显示 GLM 5 小时、
-  OpenAI 本周的**已用百分比**，厂商名加粗、窗口名常规字重且同一行；「今天」只显示今日未完成数
+  OpenAI 本周的**已用百分比**，厂商名加粗、窗口名常规字重且同一行；「今天」把未完成数与本轮专注／休息时长并排。有待确认区间时优先显示「待确认」，锁定时只显示数量，不显示番茄状态或任务名。
 - **LLM 页固定一屏，不上下滚动**：不再使用行内折叠。今日 Token、MCP 的明细按钮打开
   白底弹窗（每页 8 行，翻页零请求），支持关闭、Esc、点击空白处关闭，焦点限制在弹窗内、
   关闭后回到原按钮。弹窗位于缩放画布内，不改变底层布局；无 JavaScript 时摘要、重置与
@@ -111,6 +111,7 @@ README，出现在电子纸上就是噪声。
 | `/ws`                                                                         | **稳态数据通道**（WebSocket，见「刷新契约」）：页面声明当前 tab 的 topic，hub 按各源自有节奏推送；锁/解锁转移也在这条通道广播                                                                                                      |
 | `/api/raw`                                                                    | hub 里每个源的缓存状态（ok/stale/error/原始 payload）+ 客户端视口（调试用）                                                                                                                                                        |
 | `/api/today/tasks/:id/done`、`/api/today/tasks/:id/start`、`/api/today/pause` | POST 完成任务、开始或切换计时、停止计时并进入休息。需要 `X-Panel-Write: 1`，锁定态 403                                                                                                                                             |
+| `/api/today/review`                                                           | POST `{"startedAt":…}` 确认对应的锁屏时段已处理，只消除面板提示，不写 SP。需要 `X-Panel-Write: 1`，锁定态 403                                                                                                                      |
 | `/api/lock`                                                                   | 写路径（POST）：锁定面板（清空全部租约）。要求 `X-Panel-Write: 1` 头                                                                                                                                                               |
 | `/api/unlock`                                                                 | 写路径（POST）：`{"pin":"…"}` 校验通过后签发 30 分钟解锁租约。要求 `X-Panel-Write: 1` 头；错 PIN 403（连败指数退避）、未配置 503                                                                                                   |
 | `/api/presence`                                                               | 写路径（POST）：主控设备在场声明 `{"key":…,"present":…}`。`present:true` 续 5 分钟主控租约（设备 "controller"）（屏幕解锁期间每 2 分钟一次），`present:false` 立即清空全部租约。要求 `X-Panel-Write: 1` 头；错 key 403、未配置 503 |
@@ -170,8 +171,9 @@ codex app-server --stdio        # JSON-RPC：initialize → initialized
 3. 在面板 `.env` 配置 `SUPER_PRODUCTIVITY_API`（隧道入口的 HTTP(S) origin，**不带路径**）和 `SUPER_PRODUCTIVITY_TOKEN`。无默认地址；每次请求读取，token 不进浏览器，也不会经环境代理或重定向转发。
 
 - `GET /tasks?tagId=TODAY&includeDone=true` 决定今天有哪些任务，`GET /tags` 的 `TODAY.taskIds` 决定手排顺序；漏排的项补到末尾。若父子同在 Today，子项按父项的子任务顺序缩进，不重复出现。勾选完成后从清单移去，不额外显示成功回执；撤销去桌面 App。数量只显示在左栏，清单每页最多 10 项。每项用 `20m/1h` 表示 SP 中的累计用时／预计用时；未估时显示 `—`。
-- `GET /task-control/current` 显示实际计时任务。点 `▶` 开始计时；中途换任务只切换 SP 工时归属，不重置本轮目标。25 分钟仅提示「建议休息」，不会停止 SP 或重置时钟。点「休息一下」才停止 SP 记工时并进入休息。休息满 5 分钟只提示「可以开始下一轮」，不自动恢复。想开始时直接在清单里点任务的 `▶`。Mira 不直接累计或补写工时。
-- 番茄钟由服务端保存：阶段变化时原子写入 `${XDG_STATE_HOME:-$HOME/.local/state}/mira-panel/focus.json`，只保存阶段、开始和目标时间，不保存任务或凭据。刷新页面、换设备或重启服务均沿用原时间；恢复不会向 SP 写入或自动切换阶段。首次升级没有旧快照，从空闲开始。预览实例如需独立状态，请使用单独的 `XDG_STATE_HOME`。桌面离线时保留上次数据；提交结果不明时提示去 SP 确认，不自动重试写操作。
+- `GET /task-control/current` 显示实际计时任务。点 `▶` 开始计时；中途换任务只切换 SP 工时归属，不重置本轮目标。25 分钟仅提示「建议休息」，不会停止 SP 或重置时钟。点「休息一下」会停止 SP 记工时并进入休息。休息满 5 分钟只提示「可以开始下一轮」，不自动恢复。想开始时直接在清单里点任务的 `▶`。Mira 不直接累计或补写工时。
+- **明确锁屏就停表**：手动锁定面板，或 Mac companion 成功发来经验证的 `present:false`，才会尝试停掉 SP 的当前任务；租约到期、网页关掉或网络断开不会。屏幕锁定时若隧道已断，面板无法保证停表，回到「今天」时提示去 SP 核对。成功停表会结束本轮番茄，不自动开始休息或在解锁后恢复计时。离开时段只供参考；SP REST 只能修改按天累计的工时，不能核对精确区间，因此面板不自动补扣。未处理的提醒不会被下一次锁屏覆盖。
+- 番茄钟由服务端原子写入 `${XDG_STATE_HOME:-$HOME/.local/state}/mira-panel/focus.json`，保存本轮时间和待确认时段（附离开前任务标题，不含凭据）。刷新、换设备和重启均沿用，不重放 SP 操作。预览实例需单独状态时，请使用独立的 `XDG_STATE_HOME`。
 - 任务的计划开始时间按面板服务器时区显示在原有位置。未来 10 分钟内最早且未在计时的任务，在番茄区底部额外显示一行文字，不会重排或推动任务清单。外部会议日历未接入。
 
 ### DeepSeek 余额（`/glm` 的余额卡）
@@ -218,8 +220,8 @@ GET https://api.tavily.com/usage
 - Tavily `/usage` 与其他 Tavily 消费者**共享同 key 的 10 次/10 分钟限频**；若出现 429，把
   `hub.ts` 里 tavily 源的 `intervalMs` 抬高即可（当前 30 分钟，余量很大）。
 - **首屏**：服务端渲染真实数字，**没有 JavaScript 也能读且带样式**。bootstrap 按 tab
-  瘦身：时钟页只嵌 GLM 5 小时池 + OpenAI 周窗口 + Today 计数（≈0.5 KB），
-  Today 清单、当前计时与番茄状态只有 `/today` 页才嵌入——旧版「每页整面板 JSON」的几十 KB 没了
+  瘦身：时钟页只嵌 GLM 5 小时池、OpenAI 周窗口和「今天」的左栏概览；锁定时不嵌番茄状态。
+  Today 清单、当前计时和待确认时段的任务标题仅在 `/today` 页出现。
 - **稳态 = WebSocket 声明订阅**：页面挂载后连 `/ws`，发送
   `{"type":"subscribe","tab":…,"vw":…,"vh":…,"dpr":…}`；服务端 hub 把
   topic 映射到上游取数单元（source），**只有被声明的 source 才有定时器**——深夜

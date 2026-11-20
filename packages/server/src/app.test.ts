@@ -35,25 +35,41 @@ const stubHub = {
 async function testApp(
   pins: string[] | null,
   controllerKey: string | null = null,
+  now?: () => number,
 ): Promise<{
   app: ReturnType<typeof createApp>;
   lock: LockModule;
+  focusEvents: string[];
   rendered: () => { tab: string; locked: boolean; pinConfigured: boolean } | null;
 }> {
   const dir = await mkdtemp(join(tmpdir(), "mira-app-"));
   const lock = await createLock({
     file: join(dir, "leases.json"),
     leaseMs: 60_000,
+    now,
     backoffBaseMs: 1,
     readPin: async () => (pins ? (pins[0] ?? null) : null),
     readControllerKey: async () => controllerKey,
   });
   // Echo stub: the page handler's arguments are the assertion surface.
   let rendered: { tab: string; locked: boolean; pinConfigured: boolean } | null = null;
+  const focusEvents: string[] = [];
   const app = createApp({
     build: "t",
     hub: stubHub,
-    focus: { execute: async () => "ok" },
+    focus: {
+      async execute(action) {
+        focusEvents.push(action.kind === "review" ? `review:${action.startedAt}` : action.kind);
+        return "ok";
+      },
+      async leave() {
+        assert.equal(lock.isLocked(), true);
+        focusEvents.push("leave");
+      },
+      async returned() {
+        focusEvents.push("return");
+      },
+    },
     lock,
     renderPage: async (tab, _state, locked, pinConfigured) => {
       rendered = { tab, locked, pinConfigured };
@@ -62,7 +78,7 @@ async function testApp(
     staticRoots: [],
     clientInfo: () => null,
   });
-  return { app, lock, rendered: () => rendered };
+  return { app, lock, focusEvents, rendered: () => rendered };
 }
 
 const WRITE = { "X-Panel-Write": "1", "Content-Type": "application/json" };
@@ -151,6 +167,44 @@ test("Today aliases the old page and permits only guarded task commands", async 
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { result: "ok" });
   }
+});
+
+test("only an explicit lock or verified Mac goodbye can request a stop", async () => {
+  let now = 1;
+  const { app, lock, focusEvents } = await testApp(["1234"], "device", () => now);
+  const post = (path: string, body?: object) =>
+    app.request(path, { method: "POST", headers: WRITE, body: body && JSON.stringify(body) });
+  await post("/api/unlock", { pin: "1234" });
+  now += 120_000;
+  assert.equal(lock.isLocked(), true);
+  await post("/api/lock"); // redundant manual lock cannot stop while already locked
+  assert.equal((await post("/api/presence", { key: "wrong", present: false })).status, 403);
+  assert.deepEqual(focusEvents, ["return"]);
+  await post("/api/presence", { key: "device", present: false }); // authentic even after expiry
+  assert.deepEqual(focusEvents, ["return", "leave"]);
+  await post("/api/presence", { key: "device", present: true });
+  await post("/api/lock");
+  assert.deepEqual(focusEvents, ["return", "leave", "return", "leave"]);
+});
+
+test("review acknowledgement is a guarded write with an interval timestamp", async () => {
+  const { app, focusEvents } = await testApp(["1234"]);
+  const review = (body: string, headers = WRITE) =>
+    app.request("/api/today/review", { method: "POST", headers, body });
+  assert.equal((await review('{"startedAt":123}')).status, 403);
+  await app.request("/api/unlock", { method: "POST", headers: WRITE, body: '{"pin":"1234"}' });
+  assert.equal(
+    (
+      await review('{"startedAt":123}', {
+        "X-Panel-Write": "0",
+        "Content-Type": "application/json",
+      })
+    ).status,
+    400,
+  );
+  assert.equal((await review('{"startedAt":-1}')).status, 400);
+  assert.equal((await review('{"startedAt":123}')).status, 200);
+  assert.deepEqual(focusEvents, ["return", "review:123"]);
 });
 
 test("an unconfigured PIN makes unlock answer 503", async () => {

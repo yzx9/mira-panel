@@ -366,7 +366,34 @@ try {
     assert.deepEqual(t.errors, []);
     await t.context.close();
   }
-  const clock = await openFixture(state, { tab: "clock" });
+  const clockFocus = structuredClone(state);
+  clockFocus.focus = { phase: "work", startedAt: now - 18 * 60_000, endsAt: now + 7 * 60_000 };
+  const clock = await openFixture(clockFocus, { tab: "clock" });
+  const focusRail = clock.page.locator(".today-preview-focus");
+  await focusRail.getByText("已专注", { exact: true }).waitFor();
+  assert.match(await focusRail.innerText(), /18\s*分钟/);
+  clock.send({
+    type: "update",
+    topic: "today:focus-rail",
+    now,
+    data: {
+      ...clockFocus.focus,
+      review: { status: "pending", startedAt: now - 12 * 60_000, endedAt: now },
+    },
+  });
+  await focusRail.getByText("待确认", { exact: true }).waitFor();
+  assert.match(await focusRail.innerText(), /12\s*分钟/);
+  clock.send({ type: "locked", locked: true, now });
+  await focusRail.waitFor({ state: "detached" });
+  clock.send({ type: "locked", locked: false, now });
+  clock.send({
+    type: "update",
+    topic: "today:focus-rail",
+    now,
+    data: { phase: "break", startedAt: now - 3 * 60_000, endsAt: now + 2 * 60_000 },
+  });
+  await focusRail.getByText("已休息", { exact: true }).waitFor();
+  assert.match(await focusRail.innerText(), /3\s*分钟/);
   const actionBox = (p, name) => p.getByRole("button", { name, exact: true }).boundingBox();
   const reloadBox = await actionBox(clock.page, "刷新页面");
   const lockBox = await actionBox(clock.page, "锁定");
@@ -559,6 +586,55 @@ try {
   await todayPage.page.getByText("⚠ 连接断开", { exact: true }).waitFor({ state: "detached" });
   assert.deepEqual(todayPage.errors, []);
   await todayPage.context.close();
+
+  const absence = structuredClone(tasks);
+  absence.tracker.current = null;
+  absence.focus = {
+    ...state.focus,
+    review: {
+      startedAt: now - 18 * 60_000,
+      endedAt: now,
+      status: "pending",
+      taskTitle: "离开前的任务",
+    },
+  };
+  const returnPage = await openFixture(absence, { tab: "today" });
+  const review = returnPage.page.locator(".focus-review");
+  await review.getByText("刚才这段时间在做什么？").waitFor();
+  assert.match(await review.innerText(), /18\s*分钟[^\n]*离开前的任务/);
+  assert.match(
+    await returnPage.page.locator(".today-preview-focus").innerText(),
+    /18\s*分钟\s*待确认/,
+  );
+  assert.deepEqual(
+    await returnPage.page.locator(".today-list tbody tr").first().boundingBox(),
+    before,
+  );
+  assert.equal((await returnPage.page.locator(".focus-card").boundingBox()).height, 500);
+  await assertFits(returnPage.page);
+  await screenshot(returnPage.page, "today-lock-review");
+  returnPage.send({
+    type: "update",
+    topic: "today:focus",
+    now,
+    data: {
+      ...absence.focus,
+      phase: "uncertain",
+      review: { ...absence.focus.review, status: "check-sp" },
+    },
+  });
+  await review.getByText("请核对锁屏时段的计时").waitFor();
+  await returnPage.page.route("**/api/today/review", async (route) => {
+    assert.equal(route.request().method(), "POST");
+    assert.equal(route.request().headers()["x-panel-write"], "1");
+    assert.deepEqual(route.request().postDataJSON(), { startedAt: absence.focus.review.startedAt });
+    returnPage.send({ type: "update", topic: "today:focus", now, data: state.focus });
+    await route.fulfill({ json: { result: "ok" } });
+  });
+  await review.getByRole("button", { name: "已处理" }).click();
+  await review.waitFor({ state: "detached" });
+  assert.deepEqual(returnPage.errors, []);
+  await returnPage.context.close();
 
   const todayNoJs = await openFixture(tasks, { tab: "today", js: false });
   assert.match(await todayNoJs.page.locator("main").innerText(), /已专注[\s\S]*示例任务 1/);

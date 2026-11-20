@@ -88,12 +88,17 @@ const TOPIC_SOURCE: Record<TopicId, SourceName> = {
   "today:counts": "today",
   "today:tracker": "tracker",
   "today:focus": "focus",
+  "today:focus-rail": "focus",
   deepseek: "deepseek",
   tavily: "tavily",
 };
 
+function focusTopic(topic: TopicId): topic is "today:focus" | "today:focus-rail" {
+  return topic === "today:focus" || topic === "today:focus-rail";
+}
+
 function privateTodayTopic(topic: TopicId): boolean {
-  return topic === "today:full" || topic === "today:tracker" || topic === "today:focus";
+  return topic === "today:full" || topic === "today:tracker" || focusTopic(topic);
 }
 
 function sourcesOf(topics: Iterable<TopicId>): Set<SourceName> {
@@ -164,7 +169,22 @@ function projectImpl(topic: TopicId, s: AnySourceState): TopicPayloadMap[TopicId
     case "today:tracker":
       return { ...health, current: (s.payload as CurrentTask | null) ?? null };
     case "today:focus":
-      return (s.payload as FocusState | null) ?? IDLE_FOCUS;
+    case "today:focus-rail": {
+      const { phase, startedAt, endsAt, review } = (s.payload as FocusState | null) ?? IDLE_FOCUS;
+      return {
+        phase,
+        startedAt,
+        endsAt,
+        ...(review && {
+          review: {
+            startedAt: review.startedAt,
+            endedAt: review.endedAt,
+            status: review.status,
+            ...(topic === "today:focus" && review.taskTitle ? { taskTitle: review.taskTitle } : {}),
+          },
+        }),
+      };
+    }
     case "deepseek": {
       const d = (s.payload ?? {}) as { balance?: unknown };
       return { ...health, balance: d.balance ?? null } as TopicPayloadMap[TopicId];
@@ -248,7 +268,15 @@ export function createHub(
   // the navbar, the companion notifies) and re-arm every timer — the global
   // lock flips the whole panel's cadence at once.
   lock.onChange((lockedNow) => {
-    for (const conn of conns) conn.send({ type: "locked", locked: lockedNow, now: Date.now() });
+    const now = Date.now();
+    for (const conn of conns) conn.send({ type: "locked", locked: lockedNow, now });
+    const focus = runs.focus;
+    // The timer may have changed while focus updates were suppressed. Replay
+    // the cached snapshot even when the freshness floor would skip a fetch.
+    if (!lockedNow && focus.subs.size) {
+      if (focus.last) broadcastState("focus", focus.last);
+      else void tick(focus);
+    }
     for (const name of Object.keys(runs) as SourceName[]) arm(runs[name]);
   });
 
@@ -474,6 +502,7 @@ export async function createPanelServices(build: string, lockView: LockView) {
   const focus = createFocus({
     store: await openFocusStore(),
     api: taskApi,
+    lastCurrent: () => (hub.peek("tracker")?.payload as CurrentTask | null) ?? null,
     async readCurrent() {
       const tracker = payloadFor("today:tracker", await hub.forceRefresh("tracker"));
       if (!tracker.ok) throw new Error("SP tracker unavailable");

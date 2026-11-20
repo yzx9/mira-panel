@@ -121,13 +121,27 @@ async function onPinSubmit(pin: string): Promise<void> {
 const taskPending = ref(false);
 
 async function onTaskAction(kind: "done" | "start" | "pause", id?: string): Promise<void> {
+  const path =
+    kind === "pause" ? "/api/today/pause" : `/api/today/tasks/${encodeURIComponent(id!)}/${kind}`;
+  await postTaskAction(path);
+}
+
+async function onReview(startedAt: number): Promise<void> {
+  await postTaskAction("/api/today/review", { startedAt });
+}
+
+async function postTaskAction(path: string, review?: { startedAt: number }): Promise<void> {
   if (locked.value || taskPending.value || connectionNotice.value) return;
   taskPending.value = true;
   taskNotice.value = null;
   try {
-    const path =
-      kind === "pause" ? "/api/today/pause" : `/api/today/tasks/${encodeURIComponent(id!)}/${kind}`;
-    const res = await fetch(path, { method: "POST", headers: { "X-Panel-Write": "1" } });
+    const headers: Record<string, string> = { "X-Panel-Write": "1" };
+    if (review) headers["Content-Type"] = "application/json";
+    const res = await fetch(path, {
+      method: "POST",
+      headers,
+      body: review && JSON.stringify(review),
+    });
     const result = (await res.json().catch(() => null))?.result;
     taskNotice.value =
       result === "ok"
@@ -142,9 +156,11 @@ async function onTaskAction(kind: "done" | "start" | "pause", id?: string): Prom
                 ? "面板已锁定"
                 : res.status === 409
                   ? "另一操作正在处理"
-                  : "操作失败，请检查 SP";
+                  : review
+                    ? "无法确认，请刷新数据后重试"
+                    : "操作失败，请检查 SP";
   } catch {
-    taskNotice.value = "操作结果未确认，请查看 SP";
+    taskNotice.value = review ? "无法确认，请刷新数据后重试" : "操作结果未确认，请查看 SP";
   } finally {
     taskPending.value = false;
   }
@@ -157,7 +173,8 @@ async function onTaskAction(kind: "done" | "start" | "pause", id?: string): Prom
     :glm="state.glm"
     :codex="state.codex"
     :today="state.today"
-    :clock-now="clockNow"
+    :focus="state.focus"
+    :clock-now="Math.max(clockNow, state.now)"
     :locked="locked"
     :notice="
       panelNotice ??
@@ -190,6 +207,7 @@ async function onTaskAction(kind: "done" | "start" | "pause", id?: string): Prom
       :now="Math.max(clockNow, state.now)"
       :blocked="locked || taskPending || connectionNotice !== null"
       @action="onTaskAction"
+      @review="onReview"
     />
   </main>
   <PinPad

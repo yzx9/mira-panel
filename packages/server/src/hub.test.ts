@@ -10,6 +10,7 @@ import { test } from "node:test";
 import type { ServerMsg } from "@mira-panel/shared";
 
 import { createHub, type SourceDef, type SourceName } from "./hub.ts";
+import { stateFor } from "./state.ts";
 
 interface FakeConn {
   sent: ServerMsg[];
@@ -117,12 +118,12 @@ test("subscribe answers hello, then pushes the declared topics only", async () =
   const hello = conn.sent.find((m) => m.type === "hello");
   assert.ok(hello && hello.type === "hello" && hello.build === "b1");
 
-  // Clock declares glm:rail + codex:rail + today:counts — never glm:usage,
-  // codex:full, deepseek, tavily.
+  // Clock declares the slim rail topics — never full data or the tracker.
   assert.deepEqual([...new Set(updatesOf(conn).map((m) => m.topic))].sort(), [
     "codex:rail",
     "glm:rail",
     "today:counts",
+    "today:focus-rail",
   ]);
 
   // Rail payload is the slim slice: fiveHour mapped to {pct, resetMs}, no level.
@@ -151,6 +152,46 @@ test("subscribe answers hello, then pushes the declared topics only", async () =
 
   // The usage endpoints never ran — clock does not declare them.
   handle.close();
+});
+
+test("focus is private while locked and only Today receives the review task title", async (t) => {
+  const startedAt = Date.now() - 18 * 60_000;
+  const endedAt = Date.now();
+  const review = { status: "pending" as const, startedAt, endedAt };
+  const taskTitle = "Only on Today";
+  const focus = { phase: "idle", startedAt: null, endsAt: null, review: { ...review, taskTitle } };
+  const lock = fakeLock(true);
+  const hub = createHub("b1", defs({ fetches: 0 }, { focus: () => focus }, 60_000), lock);
+  const clock = fakeConn();
+  const today = fakeConn();
+  t.after(subscribe(clock, hub, "clock").close);
+  t.after(subscribe(today, hub, "today").close);
+  await hub.forceRefresh("focus");
+  assert.ok(!updatesOf(clock).some((m) => m.topic === "today:focus-rail"));
+  assert.ok(!updatesOf(today).some((m) => m.topic === "today:focus"));
+  const lockedState = await stateFor(hub, "clock", "b1", lock.isLocked);
+  assert.equal(lockedState.focus.review, undefined);
+
+  lock.set(false);
+  assert.deepEqual(updatesOf(clock).find((m) => m.topic === "today:focus-rail")?.data, {
+    ...focus,
+    review,
+  });
+  assert.deepEqual(updatesOf(today).find((m) => m.topic === "today:focus")?.data, focus);
+  for (const tab of ["clock", "glm"] as const) {
+    const state = await stateFor(hub, tab, "b1", lock.isLocked);
+    assert.deepEqual(state.focus.review, review);
+    assert.equal(state.tracker.current, null);
+    assert.equal(state.today.rows, null);
+  }
+  assert.equal(
+    (await stateFor(hub, "today", "b1", lock.isLocked)).focus.review?.taskTitle,
+    taskTitle,
+  );
+
+  const inFlight = stateFor(hub, "clock", "b1", lock.isLocked);
+  lock.set(true);
+  assert.equal((await inFlight).focus.review, undefined);
 });
 
 test("glm tab payload carries the slim usage summary, not the hourly series", async () => {

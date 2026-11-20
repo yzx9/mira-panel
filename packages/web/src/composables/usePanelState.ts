@@ -73,7 +73,8 @@ function applyUpdate(s: PanelState, msg: UpdateMsg): PanelState {
     case "today:tracker":
       return { ...s, now, tracker: msg.data as TopicPayloadMap["today:tracker"] };
     case "today:focus":
-      return { ...s, now, focus: msg.data as TopicPayloadMap["today:focus"] };
+    case "today:focus-rail":
+      return { ...s, now, focus: msg.data as TopicPayloadMap[typeof topic] };
     case "deepseek": {
       const p = msg.data as TopicPayloadMap["deepseek"];
       return { ...s, now, deepseek: { ...p } };
@@ -110,6 +111,16 @@ export function usePanelState(initial: PanelState, tab: TabId, onLocked?: (v: bo
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
   }
 
+  function updateLock(locked: boolean): void {
+    if (locked) {
+      const { focus } = state.value;
+      if (focus.phase !== "idle" || focus.review) {
+        state.value = { ...state.value, focus: { phase: "idle", startedAt: null, endsAt: null } };
+      }
+    }
+    onLocked?.(locked);
+  }
+
   function onMessage(raw: MessageEvent): void {
     lastMessageAt = Date.now();
     let msg: ServerMsg;
@@ -125,7 +136,7 @@ export function usePanelState(initial: PanelState, tab: TabId, onLocked?: (v: bo
           return;
         }
         // Level sync: transitions missed while offline self-correct here.
-        onLocked?.(msg.locked);
+        updateLock(msg.locked);
         break;
       case "update":
         state.value = applyUpdate(state.value, msg);
@@ -141,7 +152,7 @@ export function usePanelState(initial: PanelState, tab: TabId, onLocked?: (v: bo
         // Edge-triggered remote transition (another client, or the lease
         // expiring) — the caller routes it into the same reactive flag the
         // local buttons use, so every side effect lives in one watch.
-        onLocked?.(msg.locked);
+        updateLock(msg.locked);
         break;
       case "ping":
         break; // keepalive only — receiving it already fed the watchdog

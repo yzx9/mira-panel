@@ -2,7 +2,10 @@
 import { computed, ref } from "vue";
 import {
   TODAY_PAGE_ROWS,
+  fmtMonthDay,
+  fmtTime,
   focusReadout,
+  focusReviewMinutes,
   upcomingTask,
   type FocusState,
   type TodayState,
@@ -18,6 +21,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   action: [kind: "done" | "start" | "pause", id?: string];
+  review: [startedAt: number];
 }>();
 const rows = computed(() => props.today.rows ?? []);
 const page = ref(1);
@@ -27,6 +31,16 @@ const visible = computed(() =>
   rows.value.slice((currentPage.value - 1) * TODAY_PAGE_ROWS, currentPage.value * TODAY_PAGE_ROWS),
 );
 const readout = computed(() => focusReadout(props.focus, props.now));
+const review = computed(() => props.focus.review);
+const reviewWindow = computed(() => {
+  const item = review.value;
+  if (!item || item.endedAt === null) return "";
+  const start = new Date(item.startedAt);
+  const end = new Date(item.endedAt);
+  const endDate = fmtMonthDay(end);
+  const startDate = fmtMonthDay(start);
+  return `${startDate} ${fmtTime(start)}–${start.toDateString() === end.toDateString() ? "" : `${endDate} `}${fmtTime(end)} · ${focusReviewMinutes(item)} 分钟`;
+});
 const reminder = computed(() =>
   props.today.ok ? upcomingTask(rows.value, props.tracker.current?.id ?? null, props.now) : null,
 );
@@ -51,7 +65,23 @@ function turn(delta: number): void {
 
 <template>
   <section class="card wide focus-card" aria-label="番茄钟">
-    <h1 class="focus-number">
+    <div v-if="review && review.endedAt !== null" class="focus-review" aria-label="锁屏时段待确认">
+      <h1>{{ review.status === "pending" ? "刚才这段时间在做什么？" : "请核对锁屏时段的计时" }}</h1>
+      <p>
+        {{ reviewWindow }}<template v-if="review.taskTitle"> · {{ review.taskTitle }}</template>
+      </p>
+      <p>
+        {{
+          review.status === "pending"
+            ? "休息了就直接确认；如果还在工作，请到 SP 核对后补记。"
+            : "面板未确认停表，请先到 SP 查看实际计时。"
+        }}
+      </p>
+      <button type="button" :disabled="blocked" @click="emit('review', review.startedAt)">
+        已处理
+      </button>
+    </div>
+    <h1 v-else class="focus-number">
       {{ readout.elapsed }}<span> / {{ readout.target }} 分钟</span>
     </h1>
     <p class="focus-meta">

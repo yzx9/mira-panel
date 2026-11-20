@@ -2,14 +2,21 @@
 // Rail previews are a glance, not a second dashboard. The LLM entry keeps
 // its two used percentages side by side; missing pools stay "—", never 0%.
 import { computed } from "vue";
-import { fmtMonthDay, fmtTime, fmtWeekday } from "@mira-panel/shared";
-import type { CodexState, GlmState, TabId, TodayState } from "@mira-panel/shared";
+import {
+  fmtMonthDay,
+  fmtTime,
+  fmtWeekday,
+  focusReadout,
+  focusReviewMinutes,
+} from "@mira-panel/shared";
+import type { CodexState, FocusState, GlmState, TabId, TodayState } from "@mira-panel/shared";
 
 const props = defineProps<{
   tab: TabId;
   glm: GlmState;
   codex: CodexState;
   today: TodayState;
+  focus: FocusState;
   /** Client clock (starts at the server timestamp, ticks per minute). */
   clockNow: number;
   /** The locked panel ignores taps on the data tabs. */
@@ -34,6 +41,14 @@ const glmUsed = computed(() => props.glm.fiveHour?.pct ?? null);
 const openaiUsed = computed(() => props.codex.secondary?.usedPct ?? null);
 
 const todayCount = computed(() => String(props.today.count ?? "—"));
+const focusPreview = computed(() => {
+  if (props.locked) return null;
+  const focus = props.focus;
+  if (focus.review) return { label: "待确认", minutes: focusReviewMinutes(focus.review) };
+  if (focus.phase !== "work" && focus.phase !== "break") return null;
+  const { elapsed, label } = focusReadout(focus, props.clockNow);
+  return { label, minutes: String(elapsed) };
+});
 </script>
 
 <template>
@@ -78,8 +93,18 @@ const todayCount = computed(() => String(props.today.count ?? "—"));
         @click="guard($event, 'today')"
       >
         <span class="tab-label">今天</span>
-        <span class="tab-preview">{{ todayCount }}<span class="unit">项</span></span>
-        <span class="tab-sub">未完成待办</span>
+        <span class="today-preview">
+          <span class="today-preview-count">
+            <span class="tab-preview">{{ todayCount }}<span class="unit">项</span></span>
+            <span class="tab-sub">未完成待办</span>
+          </span>
+          <span v-if="focusPreview" class="today-preview-focus">
+            <span v-if="focusPreview.minutes !== null" class="today-preview-time">
+              <b>{{ focusPreview.minutes }}</b> 分钟
+            </span>
+            <span class="tab-sub">{{ focusPreview.label }}</span>
+          </span>
+        </span>
       </a>
     </nav>
     <div class="rail-footer">

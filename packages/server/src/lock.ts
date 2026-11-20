@@ -71,7 +71,11 @@ export interface LockModule extends LockView {
    *  lease, the kiosk PIN lease included. A presence lease that merely lapses
    *  (goodbye lost) prunes only itself: a kiosk PIN lease always runs out its
    *  own clock. */
-  setPresence(key: string, present: boolean): Promise<PresenceResult>;
+  setPresence(
+    key: string,
+    present: boolean,
+    onGoodbye?: () => Promise<void>,
+  ): Promise<PresenceResult>;
   /** Re-read the PIN file once; boot awaits it to warm the cache. */
   warm(): Promise<void>;
 }
@@ -198,7 +202,7 @@ export async function createLock(opts: LockOptions): Promise<LockModule> {
     const wasLocked = isLocked();
     issueLease(device, ms);
     await persist();
-    if (wasLocked) for (const cb of listeners) cb(false);
+    if (wasLocked && !isLocked()) for (const cb of listeners) cb(false);
   }
 
   function lockAll(): Promise<void> {
@@ -229,14 +233,19 @@ export async function createLock(opts: LockOptions): Promise<LockModule> {
     return { ok: true };
   }
 
-  async function setPresence(key: string, present: boolean): Promise<PresenceResult> {
+  async function setPresence(
+    key: string,
+    present: boolean,
+    onGoodbye?: () => Promise<void>,
+  ): Promise<PresenceResult> {
     // Fresh read per call, like the PIN: provisioning/rotating the key in
     // .env takes effect on the next presence POST, no restart.
     const expected = await readControllerKey();
     if (expected === null) return { ok: false, reason: "unconfigured" };
     if (key !== expected) return { ok: false, reason: "wrong" };
     if (!present) {
-      await lockAll(); // the controller leaving re-locks everything
+      // Lock synchronously before a verified goodbye can trigger an SP write.
+      await Promise.all([lockAll(), onGoodbye?.()]);
       return { ok: true };
     }
     await issueAndNotify(CONTROLLER_DEVICE, presenceLeaseMs);

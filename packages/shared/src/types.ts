@@ -135,6 +135,12 @@ export interface FocusState {
   startedAt: number | null;
   /** Advisory phase target, never an automatic stop or resume. */
   endsAt: number | null;
+  review?: {
+    startedAt: number;
+    endedAt: number | null;
+    status: "pending" | "check-sp";
+    taskTitle?: string;
+  };
 }
 
 export interface DeepSeekBalance {

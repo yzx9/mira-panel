@@ -70,6 +70,7 @@ watch(locked, (v) => {
 function onRefreshData(): void {
   if (locked.value) return;
   panelNotice.value = null;
+  taskNotice.value = null;
   refresh(true);
 }
 
@@ -130,9 +131,7 @@ async function onTaskAction(kind: "done" | "start" | "stop", id?: string): Promi
     const result = (await res.json().catch(() => null))?.result;
     taskNotice.value =
       result === "ok"
-        ? kind === "done"
-          ? "已完成"
-          : null
+        ? null
         : result === "refresh-failed"
           ? "操作已提交，状态尚未确认"
           : result === "uncertain"
@@ -158,7 +157,13 @@ async function onTaskAction(kind: "done" | "start" | "stop", id?: string): Promi
     :today="state.today"
     :clock-now="clockNow"
     :locked="locked"
-    :notice="panelNotice ?? connectionNotice ?? refreshNotice"
+    :notice="
+      panelNotice ??
+      connectionNotice ??
+      taskNotice ??
+      refreshNotice ??
+      (tab === 'today' && !state.today.ok ? state.today.error : null)
+    "
     :inert="pinPad"
     @refresh-data="onRefreshData"
     @reload-page="reloadPage"
@@ -182,7 +187,6 @@ async function onTaskAction(kind: "done" | "start" | "stop", id?: string): Promi
       :focus="state.focus"
       :now="Math.max(clockNow, state.now)"
       :blocked="locked || taskPending || connectionNotice !== null"
-      :notice="taskNotice"
       @action="onTaskAction"
     />
   </main>

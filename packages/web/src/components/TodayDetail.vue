@@ -15,7 +15,6 @@ const props = defineProps<{
   focus: FocusState;
   now: number;
   blocked: boolean;
-  notice: string | null;
 }>();
 const emit = defineEmits<{ action: [kind: "done" | "start" | "stop", id?: string] }>();
 const rows = computed(() => props.today.rows ?? []);
@@ -38,12 +37,6 @@ const trackerLabel = computed(() =>
       ? "正在计时"
       : "未在计时",
 );
-const status = computed(
-  () =>
-    props.notice ??
-    (!props.today.ok ? (props.today.error ?? "待办暂不可用") : `更新于 ${props.today.fetchedAt}`),
-);
-
 function turn(delta: number): void {
   page.value = Math.min(Math.max(currentPage.value + delta, 1), total.value);
 }
@@ -51,24 +44,24 @@ function turn(delta: number): void {
 
 <template>
   <section class="card wide focus-card" aria-label="番茄钟">
-    <h1>{{ readout.label }}</h1>
-    <div class="focus-main">
-      <p class="focus-number">
-        {{ readout.elapsed }}<span> / {{ readout.target }} 分钟</span>
-      </p>
-      <div class="focus-tracking">
-        <p>{{ trackerLabel }}</p>
-        <p class="focus-title">{{ tracker.current?.title ?? "—" }}</p>
-      </div>
-      <button
-        v-if="stopVisible"
-        class="focus-stop"
-        :disabled="!trackingAvailable"
-        @click="emit('action', 'stop')"
+    <h1 class="focus-number">
+      {{ readout.elapsed }}<span> / {{ readout.target }} 分钟</span>
+    </h1>
+    <p class="focus-meta">
+      <b>{{ readout.label }}</b>
+      <span
+        >{{ trackerLabel
+        }}<template v-if="tracker.current">：{{ tracker.current.title }}</template></span
       >
-        停止
-      </button>
-    </div>
+    </p>
+    <button
+      v-if="stopVisible"
+      class="focus-stop"
+      :disabled="!trackingAvailable"
+      @click="emit('action', 'stop')"
+    >
+      停止
+    </button>
     <div class="focus-reminder" role="status">
       <template v-if="reminder">
         <p><b>即将开始</b> {{ reminder.label }}</p>
@@ -79,12 +72,6 @@ function turn(delta: number): void {
     </div>
   </section>
   <section class="card wide today-list" aria-label="今日待办">
-    <header class="today-heading">
-      <h2>
-        今日待办 <span>{{ today.count ?? "—" }} 项</span>
-      </h2>
-      <p role="status">{{ status }}</p>
-    </header>
     <table class="rows">
       <tbody>
         <tr v-if="visible.length === 0">

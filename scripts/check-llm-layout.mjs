@@ -4,13 +4,15 @@
 import assert from "node:assert/strict";
 import { readFile, mkdir } from "node:fs/promises";
 import { resolve, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { assemble, tabTitle } from "../packages/server/src/template.ts";
-import { render } from "../packages/web/dist/server/entry-server.js";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const client = join(root, "packages/web/dist/client");
+// An out-of-tree build lets us check layout without overwriting a live worktree's assets.
+const dist = resolve(process.env.PANEL_WEB_DIST || join(root, "packages/web/dist"));
+const { render } = await import(pathToFileURL(join(dist, "server/entry-server.js")).href);
+const client = join(dist, "client");
 const shell = await readFile(join(client, "index.html"), "utf8");
 const artifacts = process.env.ARTIFACT_DIR;
 if (artifacts) await mkdir(artifacts, { recursive: true });
@@ -432,9 +434,27 @@ try {
   const hero = todayPage.page.locator(".focus-card");
   const first = todayPage.page.locator(".today-list tbody tr").first();
   const before = await first.boundingBox();
+  const taskRows = todayPage.page.locator(".today-list tbody tr");
+  assert.equal(await taskRows.count(), 16);
+  const last = await taskRows.last().boundingBox();
+  const list = await todayPage.page.locator(".today-list").boundingBox();
+  const unusedBelow = list.y + list.height - last.y - last.height;
+  assert.ok(
+    unusedBelow >= 0 && unusedBelow <= 40,
+    `Unexpected space below full task page: ${unusedBelow}px`,
+  );
+  assert.ok((await first.getByRole("button").first().boundingBox()).height >= 48);
   assert.equal((await hero.boundingBox()).height, 500);
   assert.match(await hero.innerText(), /12\s*\/ 25 分钟[\s\S]*示例任务 3/);
-  assert.match(await todayPage.page.locator(".today-heading").innerText(), /更新于 18:01/);
+  const number = hero.locator(".focus-number");
+  const numberRect = await number.boundingBox();
+  const metaRect = await hero.locator(".focus-meta").boundingBox();
+  const stopRect = await hero.getByRole("button", { name: "停止", exact: true }).boundingBox();
+  assert.equal(await number.evaluate((el) => getComputedStyle(el).fontSize), "260px");
+  assert.ok(numberRect.y + numberRect.height <= metaRect.y);
+  assert.ok(stopRect.x >= numberRect.x + numberRect.width && stopRect.y < numberRect.y);
+  assert.equal(await todayPage.page.locator(".today-list h2").count(), 0);
+  assert.match(await todayPage.page.locator('.rail a[href="/today"]').innerText(), /18/);
   assert.equal(await todayPage.page.getByText("即将开始", { exact: true }).count(), 0);
   await assertFits(todayPage.page);
   await screenshot(todayPage.page, "today-no-reminder");
@@ -457,7 +477,10 @@ try {
     return route.fulfill({ json: { result: "ok" } });
   });
   await todayPage.page.getByRole("button", { name: "完成 示例任务 1", exact: true }).click();
-  await todayPage.page.getByText("已完成", { exact: true }).waitFor();
+  await todayPage.page.waitForFunction(
+    () => document.querySelector(".rail-notice").textContent === "",
+  );
+  assert.equal(await todayPage.page.getByText("已完成", { exact: true }).count(), 0);
   const after = { ...tasks.today, count: 1, rows: [tasks.today.rows[1]] };
   todayPage.send({ type: "update", topic: "today:full", now, data: after });
   await todayPage.page
@@ -474,10 +497,7 @@ try {
   await todayPage.context.close();
 
   const todayNoJs = await openFixture(tasks, { tab: "today", js: false });
-  assert.match(
-    await todayNoJs.page.locator("main").innerText(),
-    /已专注[\s\S]*今日待办[\s\S]*示例任务 1/,
-  );
+  assert.match(await todayNoJs.page.locator("main").innerText(), /已专注[\s\S]*示例任务 1/);
   await assertFits(todayNoJs.page);
   await todayNoJs.context.close();
 

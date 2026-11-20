@@ -643,53 +643,48 @@ main.today-main {
   overflow: clip;
 }
 .focus-card {
+  position: relative;
   box-sizing: border-box;
   height: 500px;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) 62px;
-  padding: 38px 50px;
-  gap: 16px;
+  grid-template-rows: minmax(0, 1fr) 44px 62px;
+  padding: 30px 50px;
+  gap: 12px;
 }
 .focus-card h1,
-.focus-card p,
-.today-heading h2,
-.today-heading p {
+.focus-card p {
   margin: 0;
 }
-.focus-card h1 {
-  font-size: 42px;
-}
-.focus-main {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 52px;
-}
 .focus-number {
-  font-size: 176px;
+  align-self: center;
+  justify-self: start;
+  font-size: 260px;
   font-weight: 900;
   line-height: 1;
   white-space: nowrap;
 }
 .focus-number span {
-  font-size: 50px;
+  font-size: 58px;
   font-weight: 700;
 }
-.focus-tracking {
-  min-width: 0;
+.focus-meta {
+  display: flex;
+  gap: 22px;
+  align-items: baseline;
   font-size: 32px;
+  white-space: nowrap;
 }
-.focus-title {
-  font-weight: 900;
-  font-size: 55px;
-}
-.focus-title,
+.focus-meta span,
 .focus-reminder p,
-.today-title span,
-.today-heading p {
+.today-title span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.focus-stop {
+  position: absolute;
+  top: 30px;
+  right: 50px;
 }
 .focus-stop,
 .focus-reminder button {
@@ -711,32 +706,22 @@ main.today-main {
 .today-list {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 86px;
-  grid-template-rows: 50px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   column-gap: 20px;
-}
-.today-heading {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 20px;
-  overflow: hidden;
-}
-.today-heading h2 {
-  white-space: nowrap;
-}
-.today-heading h2 span,
-.today-heading p {
-  font-size: 23px;
 }
 .today-list table {
   table-layout: fixed;
   align-self: start;
 }
+/* Sixteen rows fit below the focus card while preserving 48px touch targets. */
 .today-list table.rows td {
-  height: 82px;
+  height: 69px;
   box-sizing: border-box;
   vertical-align: middle;
+}
+/* The grid gutter already separates the first row from the timer. */
+.today-list table.rows tr:first-child td {
+  border-top: 0;
 }
 .today-list td:first-child:not([colspan]) {
   width: 62px;

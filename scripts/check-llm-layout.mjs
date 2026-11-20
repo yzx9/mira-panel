@@ -422,7 +422,7 @@ try {
   const tasks = structuredClone(state);
   tasks.today.rows = Array.from({ length: 18 }, (_, i) => ({
     id: `task-${i + 1}`,
-    title: i === 14 ? "很长的任务标题".repeat(32) : `示例任务 ${i + 1}`,
+    title: i === 8 ? "很长的任务标题".repeat(32) : `示例任务 ${i + 1}`,
     depth: i === 2 ? 1 : 0,
     scheduledAt: i === 5 ? now + 11 * 60_000 : null,
     when: i === 5 ? "18:11" : "",
@@ -435,7 +435,8 @@ try {
   const first = todayPage.page.locator(".today-list tbody tr").first();
   const before = await first.boundingBox();
   const taskRows = todayPage.page.locator(".today-list tbody tr");
-  assert.equal(await taskRows.count(), 16);
+  assert.equal(await taskRows.count(), 10);
+  assert.ok(before.height >= 110);
   const last = await taskRows.last().boundingBox();
   const list = await todayPage.page.locator(".today-list").boundingBox();
   const unusedBelow = list.y + list.height - last.y - last.height;

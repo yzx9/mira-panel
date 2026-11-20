@@ -2,7 +2,7 @@ import type { FocusState, TodayTask } from "./types.ts";
 
 export const FOCUS_WORK_MS = 25 * 60_000;
 export const FOCUS_BREAK_MS = 5 * 60_000;
-export const TODAY_PAGE_ROWS = 16;
+export const TODAY_PAGE_ROWS = 10;
 
 export function focusReadout(focus: FocusState, now: number) {
   const targetMs =

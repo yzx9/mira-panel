@@ -715,9 +715,9 @@ main.today-main {
   table-layout: fixed;
   align-self: start;
 }
-/* Sixteen rows fit below the focus card while preserving 48px touch targets. */
+/* Ten rows leave room between 48px touch targets and fill the list area. */
 .today-list table.rows td {
-  height: 69px;
+  height: 110px;
   box-sizing: border-box;
   vertical-align: middle;
 }

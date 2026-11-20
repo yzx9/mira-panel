@@ -97,21 +97,3 @@ test("unauthorized responses, malformed results and network errors never pass th
   const malformed = createTaskApi(secret, async () => Response.json({ data: "private response" }));
   await assert.rejects(malformed.current(), { message: "SP 返回了无法识别的数据" });
 });
-
-test("resume checks active task state and distinguishes missing tasks from API failures", async () => {
-  const api = createTaskApi(
-    async (name) => (name === "SUPER_PRODUCTIVITY_API" ? "http://sp.invalid" : "fixture"),
-    async (url, init) => {
-      const id = url.pathname.split("/").at(-1);
-      assert.equal(url.search, "?source=active");
-      assert.equal(init.method, "GET");
-      if (id === "archived") return new Response(null, { status: 404 });
-      if (id === "offline") return new Response(null, { status: 503 });
-      return Response.json({ ok: true, data: { id, isDone: id === "done" } });
-    },
-  );
-  assert.equal(await api.resumable("active"), true);
-  assert.equal(await api.resumable("done"), false);
-  assert.equal(await api.resumable("archived"), false);
-  await assert.rejects(api.resumable("offline"), { status: 503 });
-});

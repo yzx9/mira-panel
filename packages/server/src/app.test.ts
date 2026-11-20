@@ -117,12 +117,15 @@ test("lock/unlock routes enforce the write header and the PIN", async () => {
 test("Today aliases the old page and permits only guarded task commands", async () => {
   const { app, rendered } = await testApp(["1234"]);
   assert.equal((await app.request("/vikunja")).headers.get("Location"), "/");
-  for (const path of ["/api/today/tasks/test-1/start", "/api/today/pause", "/api/today/stop"]) {
+  for (const path of ["/api/today/tasks/test-1/start", "/api/today/pause"]) {
     assert.equal((await app.request(path, { method: "POST", headers: WRITE })).status, 403);
   }
   await app.request("/api/unlock", { method: "POST", headers: WRITE, body: '{"pin":"1234"}' });
   assert.equal((await app.request("/vikunja")).headers.get("Location"), "/today");
   assert.equal((await app.request("/today")).status, 200);
+  for (const path of ["/api/today/resume", "/api/today/stop"]) {
+    assert.equal((await app.request(path, { method: "POST", headers: WRITE })).status, 405);
+  }
   assert.equal((await app.request("/api/today/pause", { method: "POST" })).status, 400);
   assert.equal(rendered()?.tab, "today");
   assert.equal(
@@ -143,8 +146,6 @@ test("Today aliases the old page and permits only guarded task commands", async 
     "/api/today/tasks/test-1/start",
     "/api/today/tasks/test-1/done",
     "/api/today/pause",
-    "/api/today/resume",
-    "/api/today/stop",
   ]) {
     const response = await app.request(path, { method: "POST", headers: WRITE });
     assert.equal(response.status, 200);

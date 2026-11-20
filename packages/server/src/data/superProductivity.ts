@@ -11,7 +11,6 @@ export interface TodayBody {
 export interface TaskApi {
   list(): Promise<TodayBody>;
   current(): Promise<CurrentTask | null>;
-  resumable(id: string): Promise<boolean>;
   start(id: string): Promise<void>;
   stop(): Promise<void>;
   done(id: string): Promise<void>;
@@ -19,11 +18,9 @@ export interface TaskApi {
 
 export class TaskApiError extends Error {
   readonly uncertain: boolean;
-  readonly status: number | undefined;
-  constructor(message: string, uncertain = false, status?: number) {
+  constructor(message: string, uncertain = false) {
     super(message);
     this.uncertain = uncertain;
-    this.status = status;
   }
 }
 
@@ -189,7 +186,7 @@ export function createTaskApi(secret = panelSecret, request: Transport = directR
         response.status === 401 || response.status === 403
           ? "SP 拒绝了凭据"
           : `SP 请求失败（${response.status}）`;
-      throw new TaskApiError(message, method !== "GET" && response.status >= 500, response.status);
+      throw new TaskApiError(message, method !== "GET" && response.status >= 500);
     }
     try {
       const envelope = record(await response.json());
@@ -214,18 +211,6 @@ export function createTaskApi(secret = panelSecret, request: Transport = directR
     async current() {
       const task = await call("/task-control/current");
       return task === null ? null : identity(task);
-    },
-    async resumable(id) {
-      try {
-        const task = record(await call(`${taskPath(id)}?source=active`));
-        if (task.id !== id || typeof task.isDone !== "boolean") {
-          throw new TaskApiError("SP 返回了无法识别的任务");
-        }
-        return !task.isDone;
-      } catch (err) {
-        if (err instanceof TaskApiError && err.status === 404) return false;
-        throw err;
-      }
     },
     async start(id) {
       await call(`${taskPath(id)}/start`, "POST");

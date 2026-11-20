@@ -12,7 +12,6 @@ function fixture() {
   let locked = false;
   let loseReadbackOnStop = false;
   let offline = false;
-  let available = true;
   let starts = 0;
   let stops = 0;
   let done = 0;
@@ -22,9 +21,6 @@ function fixture() {
   };
   const focus = createFocus({
     api: {
-      async resumable() {
-        return available;
-      },
       async start(id) {
         starts++;
         log();
@@ -49,7 +45,7 @@ function fixture() {
       return readback;
     },
     async canSelect(id) {
-      return id !== "missing" && id !== "outside-today";
+      return id !== "missing";
     },
     locked: () => locked,
     publish: () => {},
@@ -66,9 +62,6 @@ function fixture() {
     },
     setExternalTask(id: string) {
       current = { id, title: id };
-    },
-    archive: () => {
-      available = false;
     },
     tracked: () => current?.id ?? null,
     failReadback: () => {
@@ -96,7 +89,6 @@ test("the target is advisory and only an explicit pause ends tracking and starts
     phase: "break",
     startedAt: 27 * 60_000,
     endsAt: 32 * 60_000,
-    resumeTask: { id: "B", title: "B" },
   });
   assert.deepEqual(f.worklog, [
     ["A", 600_000],
@@ -107,8 +99,8 @@ test("the target is advisory and only an explicit pause ends tracking and starts
   assert.equal(f.focus.snapshot().phase, "break");
   assert.equal(f.tracked(), null);
   assert.deepEqual(f.calls(), { starts: 2, stops: 1, done: 0 });
-  assert.equal(await f.focus.execute({ kind: "resume" }), "ok");
-  assert.equal(f.tracked(), "B");
+  assert.equal(await f.focus.execute({ kind: "start", id: "A" }), "ok");
+  assert.equal(f.tracked(), "A");
   assert.deepEqual(f.focus.snapshot(), {
     phase: "work",
     startedAt: 34 * 60_000,
@@ -124,8 +116,8 @@ test("switching tasks after the target keeps the same focus round and does not s
   assert.equal(f.focus.snapshot().endsAt, 25 * 60_000);
   assert.equal(f.tracked(), "B");
   assert.equal(f.calls().stops, 0);
-  assert.equal(await f.focus.execute({ kind: "stop" }), "ok");
-  assert.equal(f.focus.snapshot().phase, "idle");
+  assert.equal(await f.focus.execute({ kind: "pause" }), "ok");
+  assert.equal(f.focus.snapshot().phase, "break");
 });
 
 test("an unconfirmed pause does not claim a break or replay the stop", async () => {
@@ -139,27 +131,13 @@ test("an unconfirmed pause does not claim a break or replay the stop", async () 
   assert.equal(fixture().focus.snapshot().phase, "idle");
 });
 
-test("Continue uses the actual paused task even when it is not listed in Today", async () => {
+test("the same break action works for a task started directly in SP", async () => {
   const f = fixture();
-  await f.focus.execute({ kind: "start", id: "A" });
   f.setExternalTask("outside-today");
   assert.equal(await f.focus.execute({ kind: "pause" }), "ok");
-  assert.equal(f.focus.snapshot().resumeTask?.id, "outside-today");
-  assert.equal(await f.focus.execute({ kind: "resume" }), "ok");
-  assert.equal(f.tracked(), "outside-today");
-});
-
-test("an unavailable paused task cannot be reopened and another task can start instead", async () => {
-  const f = fixture();
-  await f.focus.execute({ kind: "start", id: "A" });
-  await f.focus.execute({ kind: "pause" });
-  f.archive();
-  assert.equal(await f.focus.execute({ kind: "resume" }), "not-resumable");
-  assert.equal(f.calls().starts, 1);
   assert.equal(f.focus.snapshot().phase, "break");
-  assert.equal(f.focus.snapshot().resumeTask, undefined);
-  assert.equal(await f.focus.execute({ kind: "start", id: "B" }), "ok");
-  assert.equal(f.tracked(), "B");
+  assert.equal(f.tracked(), null);
+  assert.equal(f.calls().stops, 1);
 });
 
 test("duplicates coalesce, competing actions wait for another tap, and absent tasks are rejected", async () => {
@@ -173,7 +151,5 @@ test("duplicates coalesce, competing actions wait for another tap, and absent ta
   assert.equal(await f.focus.execute({ kind: "done", id: "A" }), "refresh-failed");
   f.lock();
   assert.equal(await f.focus.execute({ kind: "pause" }), "locked");
-  assert.equal(await f.focus.execute({ kind: "resume" }), "locked");
-  assert.equal(await f.focus.execute({ kind: "stop" }), "locked");
   assert.deepEqual(f.calls(), { starts: 1, stops: 0, done: 1 });
 });

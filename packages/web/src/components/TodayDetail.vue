@@ -17,7 +17,7 @@ const props = defineProps<{
   blocked: boolean;
 }>();
 const emit = defineEmits<{
-  action: [kind: "done" | "start" | "pause" | "resume" | "stop", id?: string];
+  action: [kind: "done" | "start" | "pause", id?: string];
 }>();
 const rows = computed(() => props.today.rows ?? []);
 const page = ref(1);
@@ -31,7 +31,12 @@ const reminder = computed(() =>
   props.today.ok ? upcomingTask(rows.value, props.tracker.current?.id ?? null, props.now) : null,
 );
 const trackingAvailable = computed(() => props.tracker.ok && !props.blocked);
-const stopVisible = computed(() => props.tracker.current !== null || props.focus.phase !== "idle");
+const restVisible = computed(
+  () =>
+    props.tracker.current !== null ||
+    props.focus.phase === "work" ||
+    props.focus.phase === "uncertain",
+);
 const trackerLabel = computed(() =>
   !props.tracker.ok || props.focus.phase === "uncertain"
     ? "计时状态未确认"
@@ -52,39 +57,21 @@ function turn(delta: number): void {
     <p class="focus-meta">
       <b>{{ readout.label }}</b>
       <b v-if="readout.advice" class="focus-advice">{{ readout.advice }}</b>
-      <span v-if="focus.resumeTask && tracker.ok && !tracker.current"
-        >待继续：{{ focus.resumeTask.title }}</span
-      >
-      <span v-else
+      <span
         >{{ trackerLabel
         }}<template v-if="tracker.current">：{{ tracker.current.title }}</template></span
       >
     </p>
-    <div v-if="stopVisible" class="focus-controls">
-      <button
-        v-if="focus.phase === 'work'"
-        :disabled="!trackingAvailable"
-        @click="emit('action', 'pause')"
-      >
-        暂停
-      </button>
-      <button
-        v-else-if="focus.phase === 'break' && focus.resumeTask"
-        :disabled="!trackingAvailable"
-        :title="focus.resumeTask.title"
-        @click="emit('action', 'resume')"
-      >
-        继续
-      </button>
-      <button :disabled="!trackingAvailable" @click="emit('action', 'stop')">停止</button>
-    </div>
+    <button
+      v-if="restVisible"
+      class="focus-rest"
+      :disabled="!trackingAvailable"
+      @click="emit('action', 'pause')"
+    >
+      休息一下
+    </button>
     <div class="focus-reminder" role="status">
-      <template v-if="reminder">
-        <p><b>即将开始</b> {{ reminder.label }}</p>
-        <button :disabled="!trackingAvailable" @click="emit('action', 'start', reminder.task.id)">
-          开始此任务
-        </button>
-      </template>
+      <p v-if="reminder"><b>即将开始</b> {{ reminder.label }}</p>
     </div>
   </section>
   <section class="card wide today-list" aria-label="今日待办">

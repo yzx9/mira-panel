@@ -681,14 +681,21 @@ main.today-main {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.focus-controls {
+.focus-rest {
   position: absolute;
   top: 30px;
   right: 50px;
-  display: flex;
-  gap: 16px;
+  min-height: 56px;
+  padding: 8px 20px;
+  font-size: 30px;
+  white-space: nowrap;
 }
-.focus-controls button,
+.focus-reminder {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  font-size: 30px;
+}
 .focus-reminder button {
   min-height: 56px;
   padding: 8px 20px;

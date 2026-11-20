@@ -36,5 +36,5 @@ test("focus and break targets remind without capping elapsed time", () => {
   assert.equal(focusReadout(work, now + 27 * 60_000).elapsed, 27);
   const rest = { phase: "break" as const, startedAt: now, endsAt: now + 5 * 60_000 };
   assert.equal(focusReadout(rest, rest.endsAt - 1).advice, null);
-  assert.equal(focusReadout(rest, rest.endsAt).advice, "可以继续");
+  assert.equal(focusReadout(rest, rest.endsAt).advice, "可以开始下一轮");
 });

@@ -134,8 +134,6 @@ export interface FocusState {
   startedAt: number | null;
   /** Advisory phase target, never an automatic stop or resume. */
   endsAt: number | null;
-  /** The task captured when the user entered a break. */
-  resumeTask?: CurrentTask;
 }
 
 export interface DeepSeekBalance {

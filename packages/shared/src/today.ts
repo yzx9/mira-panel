@@ -18,7 +18,7 @@ export function focusReadout(focus: FocusState, now: number) {
     : focus.phase === "work"
       ? "建议休息"
       : focus.phase === "break"
-        ? "可以继续"
+        ? "可以开始下一轮"
         : null;
   return { elapsed, target: Math.ceil(targetMs / 60_000), label, advice };
 }

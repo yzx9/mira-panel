@@ -450,10 +450,10 @@ try {
   const number = hero.locator(".focus-number");
   const numberRect = await number.boundingBox();
   const metaRect = await hero.locator(".focus-meta").boundingBox();
-  const stopRect = await hero.getByRole("button", { name: "停止", exact: true }).boundingBox();
+  const restRect = await hero.getByRole("button", { name: "休息一下", exact: true }).boundingBox();
   assert.equal(await number.evaluate((el) => getComputedStyle(el).fontSize), "260px");
   assert.ok(numberRect.y + numberRect.height <= metaRect.y);
-  assert.ok(stopRect.x >= numberRect.x + numberRect.width && stopRect.y < numberRect.y);
+  assert.ok(restRect.x >= numberRect.x + numberRect.width && restRect.y < numberRect.y);
   assert.equal(await todayPage.page.locator(".today-list h2").count(), 0);
   assert.match(await todayPage.page.locator('.rail a[href="/today"]').innerText(), /18/);
   assert.equal(await todayPage.page.getByText("即将开始", { exact: true }).count(), 0);
@@ -461,6 +461,7 @@ try {
   await screenshot(todayPage.page, "today-no-reminder");
   todayPage.send({ type: "update", topic: "today:focus", now: now + 60_000, data: tasks.focus });
   await todayPage.page.getByText("即将开始", { exact: true }).waitFor();
+  assert.equal(await hero.getByRole("button").count(), 1);
   assert.deepEqual(await first.boundingBox(), before);
   assert.equal((await hero.boundingBox()).height, 500);
   await screenshot(todayPage.page, "today-with-reminder");
@@ -493,7 +494,6 @@ try {
     phase: "break",
     startedAt: pauseAt,
     endsAt: pauseAt + 5 * 60_000,
-    resumeTask: tasks.tracker.current,
   };
   await todayPage.page.route("**/api/today/pause", async (route) => {
     pauseWrites++;
@@ -514,25 +514,24 @@ try {
   assert.match(await hero.innerText(), /正在计时：示例任务 3/);
   assert.equal(pauseWrites, 0);
   await screenshot(todayPage.page, "today-advisory-overtime");
-  await hero.getByRole("button", { name: "暂停", exact: true }).click();
+  await hero.getByRole("button", { name: "休息一下", exact: true }).click();
   await hero.getByText("已休息", { exact: true }).waitFor();
   assert.equal(pauseWrites, 1);
   todayPage.send({ type: "update", topic: "today:focus", now: rest.endsAt, data: rest });
-  await hero.getByText("可以继续", { exact: true }).waitFor();
+  await hero.getByText("可以开始下一轮", { exact: true }).waitFor();
   assert.match(await number.innerText(), /5\s*\/ 5 分钟/);
   assert.equal(pauseWrites, 1);
-  assert.match(await hero.innerText(), /待继续：示例任务 3/);
-  let resumeWrites = 0;
-  await todayPage.page.route("**/api/today/resume", async (route) => {
-    resumeWrites++;
+  assert.equal(await hero.getByRole("button").count(), 0);
+  let startWrites = 0;
+  await todayPage.page.route("**/api/today/tasks/task-2/start", async (route) => {
+    startWrites++;
     assert.equal(route.request().headers()["x-panel-write"], "1");
     assert.equal(route.request().method(), "POST");
-    assert.equal(route.request().postData(), null);
     todayPage.send({
       type: "update",
       topic: "today:tracker",
       now: rest.endsAt,
-      data: tasks.tracker,
+      data: { ...health, current: { id: "task-2", title: "示例任务 2" } },
     });
     todayPage.send({
       type: "update",
@@ -542,13 +541,11 @@ try {
     });
     await route.fulfill({ json: { result: "ok" } });
   });
-  const resume = hero.getByRole("button", { name: "继续", exact: true });
-  assert.equal(resumeWrites, 0);
-  await resume.click();
-  await hero.getByText("正在计时：示例任务 3", { exact: true }).waitFor();
-  await resume.waitFor({ state: "detached" });
+  assert.equal(startWrites, 0);
+  await todayPage.page.getByRole("button", { name: "计时 示例任务 2", exact: true }).click();
+  await hero.getByText("正在计时：示例任务 2", { exact: true }).waitFor();
   assert.match(await number.innerText(), /0\s*\/ 25 分钟/);
-  assert.equal(resumeWrites, 1);
+  assert.equal(startWrites, 1);
   await todayPage.disconnect();
   await todayPage.page.getByText("⚠ 连接断开", { exact: true }).waitFor();
   assert.equal(

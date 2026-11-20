@@ -120,18 +120,13 @@ async function onPinSubmit(pin: string): Promise<void> {
 
 const taskPending = ref(false);
 
-async function onTaskAction(
-  kind: "done" | "start" | "pause" | "resume" | "stop",
-  id?: string,
-): Promise<void> {
+async function onTaskAction(kind: "done" | "start" | "pause", id?: string): Promise<void> {
   if (locked.value || taskPending.value || connectionNotice.value) return;
   taskPending.value = true;
   taskNotice.value = null;
   try {
     const path =
-      kind === "done" || kind === "start"
-        ? `/api/today/tasks/${encodeURIComponent(id!)}/${kind}`
-        : `/api/today/${kind}`;
+      kind === "pause" ? "/api/today/pause" : `/api/today/tasks/${encodeURIComponent(id!)}/${kind}`;
     const res = await fetch(path, { method: "POST", headers: { "X-Panel-Write": "1" } });
     const result = (await res.json().catch(() => null))?.result;
     taskNotice.value =
@@ -141,13 +136,11 @@ async function onTaskAction(
           ? "操作已提交，状态尚未确认"
           : result === "uncertain"
             ? "操作结果未确认，请查看 SP"
-            : result === "not-resumable"
-              ? "上次任务已不可计时，请选择其他任务"
-              : res.status === 403
-                ? "面板已锁定"
-                : res.status === 409
-                  ? "另一操作正在处理"
-                  : "操作失败，请检查 SP";
+            : res.status === 403
+              ? "面板已锁定"
+              : res.status === 409
+                ? "另一操作正在处理"
+                : "操作失败，请检查 SP";
   } catch {
     taskNotice.value = "操作结果未确认，请查看 SP";
   } finally {

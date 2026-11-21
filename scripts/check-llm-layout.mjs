@@ -790,6 +790,20 @@ try {
     }
     const t = await openFixture(s);
     await assertFits(t.page);
+    if (variant === "zero" || variant === "full") {
+      const bars = await t.page.locator(".llm-card .bar").evaluateAll((tracks) =>
+        tracks.map((track) => {
+          const box = track.getBoundingClientRect();
+          const fill = track.firstElementChild.getBoundingClientRect();
+          return [box.height, fill.height, fill.y - box.y, fill.width, box.width];
+        }),
+      );
+      assert.equal(bars.length, 2);
+      for (const [height, fillHeight, inset, fillWidth, width] of bars) {
+        assert.deepEqual([height, fillHeight, inset], [28, 20, 4]);
+        assert.equal(fillWidth, variant === "zero" ? 0 : width - 2 * inset);
+      }
+    }
     if (variant === "long-names") {
       await t.page.getByRole("button", { name: "查看今日用量明细" }).click();
       await t.page.getByRole("dialog").waitFor();

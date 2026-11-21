@@ -331,15 +331,14 @@ h2 {
 /* flex:none — a height-constrained card must never squash the bars, which is
    what happened when the whole grid overflowed the viewport. */
 .bar {
-  border: 5px solid #000;
-  height: 44px;
-  padding: 4px;
+  border: 2px solid #000;
+  height: 28px;
+  padding: 2px;
   flex: none;
 }
 .bar i {
   display: block;
   height: 100%;
-  min-height: 26px;
   background: #000;
 }
 

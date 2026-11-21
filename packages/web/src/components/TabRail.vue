@@ -61,6 +61,26 @@ const focusPreview = computed(() => {
       </a>
       <a
         class="tab"
+        :aria-current="tab === 'today' ? 'page' : undefined"
+        href="/today"
+        @click="guard($event, 'today')"
+      >
+        <span class="tab-label">今天</span>
+        <span class="today-preview">
+          <span class="today-preview-count">
+            <span class="tab-preview">{{ todayCount }}<span class="unit">项</span></span>
+            <span class="tab-sub">未完成待办</span>
+          </span>
+          <span v-if="focusPreview" class="today-preview-focus">
+            <span v-if="focusPreview.minutes !== null" class="today-preview-time">
+              <b>{{ focusPreview.minutes }}</b> 分钟
+            </span>
+            <span class="tab-sub">{{ focusPreview.label }}</span>
+          </span>
+        </span>
+      </a>
+      <a
+        class="tab"
         :aria-current="tab === 'glm' ? 'page' : undefined"
         href="/glm"
         @click="guard($event, 'glm')"
@@ -88,26 +108,6 @@ const focusPreview = computed(() => {
               ><span>% 已用</span></span
             >
             <span v-if="codex.stale" class="llm-preview-status">数据过期</span>
-          </span>
-        </span>
-      </a>
-      <a
-        class="tab"
-        :aria-current="tab === 'today' ? 'page' : undefined"
-        href="/today"
-        @click="guard($event, 'today')"
-      >
-        <span class="tab-label">今天</span>
-        <span class="today-preview">
-          <span class="today-preview-count">
-            <span class="tab-preview">{{ todayCount }}<span class="unit">项</span></span>
-            <span class="tab-sub">未完成待办</span>
-          </span>
-          <span v-if="focusPreview" class="today-preview-focus">
-            <span v-if="focusPreview.minutes !== null" class="today-preview-time">
-              <b>{{ focusPreview.minutes }}</b> 分钟
-            </span>
-            <span class="tab-sub">{{ focusPreview.label }}</span>
           </span>
         </span>
       </a>

@@ -211,7 +211,7 @@ html.hide-cursor * {
   font-weight: 900;
 }
 
-/* The page inset and white gutters separate unframed content groups. */
+/* The page inset and white gutters keep neighboring cards apart. */
 main {
   padding: 32px;
   display: grid;
@@ -243,6 +243,13 @@ main.llm-main {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+/* Inset ink marks a section without taking height from a full ten-row list. */
+.llm-main > .card,
+.today-main > .card {
+  outline: 2px solid #000;
+  outline-offset: -2px;
+  border-radius: 12px;
 }
 .card.wide {
   grid-column: span 2;

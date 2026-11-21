@@ -183,6 +183,17 @@ async function assertFits(page) {
     const mainBox = main.getBoundingClientRect();
     const actionsBox = actions.getBoundingClientRect();
     return {
+      tabOrder: tabs.map((tab) => tab.pathname),
+      groupsFit: [...main.children]
+        .filter((el) => el.matches(".card"))
+        .every((card) => {
+          const style = getComputedStyle(card);
+          return card.matches(".clock")
+            ? style.outlineStyle === "none"
+            : style.outlineStyle === "solid" &&
+                style.outlineWidth === "2px" &&
+                style.borderRadius === "12px";
+        }),
       tabsFit:
         tabs.length === 3 &&
         tabs.every(
@@ -219,6 +230,8 @@ async function assertFits(page) {
     };
   });
   assert.deepEqual(result, {
+    tabOrder: ["/", "/today", "/glm"],
+    groupsFit: true,
     tabsFit: true,
     fullHeight: true,
     railFits: true,

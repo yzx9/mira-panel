@@ -213,10 +213,12 @@ html.hide-cursor * {
 
 /* The page inset and white gutters keep neighboring cards apart. */
 main {
-  padding: 32px;
+  --column-gutter: 16px;
+  --card-inset: 24px;
+  padding: 20px var(--column-gutter);
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 24px;
+  gap: 12px var(--column-gutter);
   background: #fff;
   min-height: 0;
   overflow-y: auto;
@@ -239,7 +241,7 @@ main.llm-main {
    row escaped its box. */
 .card {
   background: #fff;
-  padding: 24px;
+  padding: 20px var(--card-inset);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -362,10 +364,12 @@ h2 {
 .llm-reset {
   align-self: center;
 }
-.quota-reset-row {
+/* Match both content columns to the padded half-width cards below. */
+.quota-reset-row,
+.duo-strip {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 20px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: calc(var(--column-gutter) + 2 * var(--card-inset));
 }
 .quota-reset-item {
   display: flex;
@@ -380,11 +384,6 @@ h2 {
   margin-top: auto;
 }
 /* The counters have inline detail buttons, not extra disclosure rows. */
-.duo-strip {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 24px;
-}
 .duo-cell {
   display: flex;
   flex-direction: column;
@@ -673,7 +672,6 @@ button:enabled:active {
 /* Ten 110px rows and the 500px focus area leave 50px for vertical spacing. */
 main.today-main {
   padding-block: 16px;
-  row-gap: 16px;
   grid-template-rows: 500px minmax(0, 1fr);
   overflow: clip;
 }
@@ -683,7 +681,7 @@ main.today-main {
   height: 500px;
   display: grid;
   grid-template-rows: minmax(0, 1fr) 44px 62px;
-  padding: 30px 50px;
+  padding: 30px var(--card-inset);
   gap: 12px;
 }
 .focus-card h1,
@@ -751,7 +749,7 @@ main.today-main {
 .focus-rest {
   position: absolute;
   top: 30px;
-  right: 50px;
+  right: var(--card-inset);
   min-height: 56px;
   padding: 8px 20px;
   font-size: 30px;

@@ -291,6 +291,19 @@ try {
   assert.match(await page.locator(".llm-card").nth(1).innerText(), /更新于 18:00/);
   assert.match(await page.locator("main .card").nth(2).innerText(), /更新于 18:02/);
   assert.match(await page.locator("main .card").nth(3).innerText(), /更新于 18:03/);
+  const [left, right] = await page
+    .locator("main > .card:not(.wide)")
+    .evaluateAll((cards) => cards.map((card) => card.getBoundingClientRect().toJSON()));
+  const mainBox = await page.locator("main").boundingBox();
+  assert.equal(left.x - mainBox.x, 16);
+  assert.equal(right.x - left.right, 16);
+  assert.equal(mainBox.x + mainBox.width - right.right, 16);
+  for (const row of [".duo-strip", ".quota-reset-row"]) {
+    const starts = await page
+      .locator(`${row} > *`)
+      .evaluateAll((cols) => cols.map((col) => col.getBoundingClientRect().left));
+    assert.deepEqual(starts, [left.x + 24, right.x + 24]);
+  }
   await screenshot(page, "llm-used-overview");
   await assertFits(page);
 
@@ -524,7 +537,7 @@ try {
   assert.ok((await first.getByRole("button").first().boundingBox()).height >= 48);
   const heroBounds = await hero.boundingBox();
   assert.equal(heroBounds.height, 500);
-  assert.equal(list.y - (heroBounds.y + heroBounds.height), 16);
+  assert.equal(list.y - (heroBounds.y + heroBounds.height), 12);
   assert.match(await hero.innerText(), /12\s*\/ 25 分钟[\s\S]*示例任务 3/);
   const number = hero.locator(".focus-number");
   const numberRect = await number.boundingBox();

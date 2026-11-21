@@ -1,7 +1,5 @@
-/* BOOX Mira e-paper rules: pure #000 on #fff, no greys/shadows/gradients, no
-   animation or transition, tabular numerals so a changing digit never reflows.
-   Served as a global stylesheet (not SFC-scoped) and ported verbatim from the
-   previous inline CSS — every pitfall comment below is earned, see README. */
+/* Ink on white paper, except the disabled refresh control. No shadows,
+   gradients or motion. Serve this stylesheet even when JavaScript is off. */
 
 * {
   box-sizing: border-box;
@@ -61,7 +59,7 @@ html.hide-cursor * {
 
 /* Tabs meet the screen edges and share the one divider with main. */
 .rail {
-  border-right: 6px solid #000;
+  border-right: 2px solid #000;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -88,30 +86,35 @@ html.hide-cursor * {
   padding-inline: 8px;
   white-space: nowrap;
 }
-.rail-reload {
-  grid-column: 2;
+.rail-refresh:disabled {
+  color: #666;
+  border-color: currentColor;
+  cursor: default;
 }
-.rail-lock {
-  grid-column: 3;
+.rail nav {
+  display: grid;
+  grid-auto-rows: 320px;
 }
-/* One horizontal rule between tabs is all the separation they need. */
 .tab {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
   text-decoration: none;
   color: #000;
-  padding: 26px 20px;
+  padding: 32px 32px 20px 40px;
 }
-.tab + .tab {
-  border-top: 6px solid #000;
-}
-/* Instant inversion marks the selected tab: one bit, no animation. */
-.tab.active {
-  background: #000;
-  color: #fff;
+.tab[aria-current="page"] .tab-label::before {
+  content: "";
+  position: absolute;
+  left: -18px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 6px;
+  height: 40px;
+  background: currentColor;
 }
 .tab-label {
+  position: relative;
   font-size: 38px;
   font-weight: 900;
   letter-spacing: 2px;
@@ -135,7 +138,6 @@ html.hide-cursor * {
   min-width: 0;
 }
 .llm-preview-column + .llm-preview-column {
-  border-left: 3px solid currentColor;
   padding-left: 20px;
 }
 .llm-preview-heading {
@@ -196,7 +198,6 @@ html.hide-cursor * {
 }
 .today-preview-focus {
   padding-left: 20px;
-  border-left: 3px solid currentColor;
 }
 .today-preview-time {
   font-size: 26px;
@@ -210,17 +211,13 @@ html.hide-cursor * {
   font-weight: 900;
 }
 
-/* Single-line lattice: main paints itself black and the cards are white, so
-   the 6px grid gutters ARE the separators — exactly one line between any two
-   cards, none along the outer edges (cards run flush to the rail divider and
-   the screen edge), and a card that hides (weekly quota) simply removes its
-   lines. Rows stretch to fill the screen; the slack stays inside the cards. */
+/* The page inset and white gutters separate unframed content groups. */
 main {
-  padding: 0;
+  padding: 32px;
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-  background: #000;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+  background: #fff;
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: none;
@@ -235,14 +232,14 @@ main.llm-main {
   overflow: clip;
 }
 
-/* White cells on the black lattice. No overflow:hidden still: a card that
+/* No overflow:hidden: a card that
    does not fit must never silently swallow a row of text — better to see it
    spilling than to lose it. No min-height:0 either — that lets a grid row be
    sized by the SHORTER card in the row, which is how the third MCP detail
    row escaped its box. */
 .card {
   background: #fff;
-  padding: 16px 20px 18px;
+  padding: 24px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -402,6 +399,7 @@ h2 {
   font-weight: 400;
 }
 button.detail-button {
+  border-radius: 6px;
   min-height: 44px;
   padding: 4px 14px;
   border-width: 3px;
@@ -545,20 +543,17 @@ button {
   letter-spacing: 2px;
   background: #fff;
   color: #000;
-  border: 5px solid #000;
+  border: 4px solid #000;
+  border-radius: 10px;
   padding: 12px 22px;
   cursor: pointer;
 }
-button:active {
+button:enabled:active {
   background: #000;
   color: #fff;
 }
 
-/* Page turners: big squares, one-bit feedback via the global :active
-   inversion. At a boundary the button hides — e-paper has no honest
-   disabled shade (grey is banned) and a dead lit button is a lie — but a
-   same-size invisible pad keeps the slot, so the indicator stays pinned
-   to the middle and the column never shifts. */
+/* An unavailable page arrow leaves an empty slot so the pager stays put. */
 .pager {
   display: flex;
   flex-direction: column;
@@ -607,8 +602,7 @@ button:active {
 /* Full-canvas overlay above the (locked) clock page. Paper-white backdrop,
    not a dim: e-paper has no honest translucency, so cover. Keys reuse the
    global button language at touch scale; the submit key follows the pager
-   rule — hide (keep the slot) until it can act, because e-paper has no
-   honest disabled shade and a lit dead button is a lie. */
+   rule: reserve the slot until all digits have been entered. */
 .pinpad {
   position: fixed;
   inset: 0;
@@ -669,7 +663,10 @@ button:active {
 }
 
 /* The reminder owns the bottom line within the hero, not a track above the list. */
+/* Ten 110px rows and the 500px focus area leave 50px for vertical spacing. */
 main.today-main {
+  padding-block: 16px;
+  row-gap: 16px;
   grid-template-rows: 500px minmax(0, 1fr);
   overflow: clip;
 }
@@ -795,8 +792,9 @@ main.today-main {
   height: 110px;
   box-sizing: border-box;
   vertical-align: middle;
+  border-top-width: 1px;
 }
-/* The grid gutter already separates the first row from the timer. */
+/* The white gutter separates the first row from the timer. */
 .today-list table.rows tr:first-child td {
   border-top: 0;
 }
@@ -818,6 +816,7 @@ main.today-main {
   text-align: right;
 }
 .today-list td button {
+  border-radius: 6px;
   min-width: 48px;
   min-height: 48px;
   padding: 0;

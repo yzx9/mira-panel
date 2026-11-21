@@ -54,12 +54,17 @@ const focusPreview = computed(() => {
 <template>
   <div class="rail">
     <nav aria-label="面板页面">
-      <a class="tab" :class="{ active: tab === 'clock' }" href="/">
+      <a class="tab" :aria-current="tab === 'clock' ? 'page' : undefined" href="/">
         <span class="tab-label">时钟</span>
         <span class="tab-preview">{{ clockPreview }}</span>
         <span class="tab-sub">{{ clockSub }}</span>
       </a>
-      <a class="tab" :class="{ active: tab === 'glm' }" href="/glm" @click="guard($event, 'glm')">
+      <a
+        class="tab"
+        :aria-current="tab === 'glm' ? 'page' : undefined"
+        href="/glm"
+        @click="guard($event, 'glm')"
+      >
         <span class="tab-label">LLM 用量</span>
         <span class="llm-preview">
           <span class="llm-preview-column">
@@ -88,7 +93,7 @@ const focusPreview = computed(() => {
       </a>
       <a
         class="tab"
-        :class="{ active: tab === 'today' }"
+        :aria-current="tab === 'today' ? 'page' : undefined"
         href="/today"
         @click="guard($event, 'today')"
       >
@@ -110,9 +115,11 @@ const focusPreview = computed(() => {
     <div class="rail-footer">
       <p class="rail-notice" role="status">{{ notice }}</p>
       <div class="rail-actions" role="group" aria-label="面板操作">
-        <button v-if="!locked" type="button" @click="emit('refresh-data')">刷新数据</button>
-        <button class="rail-reload" type="button" @click="emit('reload-page')">刷新页面</button>
-        <button class="rail-lock" type="button" @click="emit('toggle-lock')">
+        <button class="rail-refresh" :disabled="locked" type="button" @click="emit('refresh-data')">
+          刷新数据
+        </button>
+        <button type="button" @click="emit('reload-page')">刷新页面</button>
+        <button type="button" @click="emit('toggle-lock')">
           {{ locked ? "解锁" : "锁定" }}
         </button>
       </div>

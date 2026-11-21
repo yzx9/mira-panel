@@ -174,6 +174,8 @@ async function assertFits(page) {
         scrollHeight: el.scrollHeight,
       }));
     const rail = document.querySelector(".rail");
+    const tabs = [...rail.querySelectorAll("nav .tab")];
+    const current = tabs.filter((tab) => tab.getAttribute("aria-current") === "page");
     const footer = rail.querySelector(".rail-footer");
     const actions = rail.querySelector(".rail-actions");
     const rows = main.querySelector(".today-list table");
@@ -181,6 +183,16 @@ async function assertFits(page) {
     const mainBox = main.getBoundingClientRect();
     const actionsBox = actions.getBoundingClientRect();
     return {
+      tabsFit:
+        tabs.length === 3 &&
+        tabs.every(
+          (tab) =>
+            tab.offsetHeight === 320 &&
+            tab.scrollHeight <= tab.clientHeight &&
+            tab.scrollWidth <= tab.clientWidth,
+        ) &&
+        current.length === 1 &&
+        current[0].pathname === location.pathname,
       fullHeight: mainBox.top === 0 && mainBox.bottom === railBox.bottom,
       railFits:
         footer.getBoundingClientRect().bottom === railBox.bottom &&
@@ -207,6 +219,7 @@ async function assertFits(page) {
     };
   });
   assert.deepEqual(result, {
+    tabsFit: true,
     fullHeight: true,
     railFits: true,
     tasksFit: true,
@@ -395,6 +408,7 @@ try {
   await focusRail.getByText("已休息", { exact: true }).waitFor();
   assert.match(await focusRail.innerText(), /3\s*分钟/);
   const actionBox = (p, name) => p.getByRole("button", { name, exact: true }).boundingBox();
+  const refreshBox = await actionBox(clock.page, "刷新数据");
   const reloadBox = await actionBox(clock.page, "刷新页面");
   const lockBox = await actionBox(clock.page, "锁定");
   await clock.page.getByRole("button", { name: "刷新数据" }).click();
@@ -408,7 +422,12 @@ try {
   await clock.context.close();
 
   const locked = await openFixture(state, { tab: "clock", locked: true });
-  assert.equal(await locked.page.getByRole("button", { name: "刷新数据" }).count(), 0);
+  const disabledRefresh = locked.page.getByRole("button", { name: "刷新数据" });
+  assert.ok(await disabledRefresh.isVisible());
+  assert.ok(await disabledRefresh.isDisabled());
+  assert.deepEqual(await disabledRefresh.boundingBox(), refreshBox);
+  await disabledRefresh.click({ force: true });
+  assert.equal(await locked.page.locator(".rail-notice").textContent(), "");
   assert.deepEqual(await actionBox(locked.page, "刷新页面"), reloadBox);
   assert.deepEqual(await actionBox(locked.page, "解锁"), lockBox);
   await assertFits(locked.page);
@@ -458,6 +477,15 @@ try {
   tasks.today.count = tasks.today.rows.length;
   tasks.tracker.current = { id: "task-3", title: "示例任务 3" };
   tasks.focus = { phase: "work", startedAt: now - 12 * 60_000, endsAt: now + 13 * 60_000 };
+  for (const viewport of [
+    { width: 1100, height: 825 },
+    { width: 1280, height: 720 },
+  ]) {
+    const scaled = await openFixture(tasks, { ...viewport, tab: "today" });
+    await assertFits(scaled.page);
+    assert.deepEqual(scaled.errors, []);
+    await scaled.context.close();
+  }
   const todayPage = await openFixture(tasks, { tab: "today" });
   const hero = todayPage.page.locator(".focus-card");
   const first = todayPage.page.locator(".today-list tbody tr").first();
@@ -474,16 +502,16 @@ try {
   assert.ok(Math.max(...heights) - Math.min(...heights) <= 1);
   const last = await taskRows.last().boundingBox();
   const list = await todayPage.page.locator(".today-list").boundingBox();
-  assert.equal(list.height, 1144);
+  assert.ok(list.height >= 10 * 110 && list.y + list.height < 1650);
   assert.equal(before.y, list.y);
-  assert.equal(before.x, list.x + 20);
+  assert.equal(before.x, list.x + 24);
   assert.ok(Math.abs(list.y + list.height - last.y - last.height) <= 1);
   const pager = todayPage.page.locator(".today-list .pager");
   const pagerBounds = await pager.boundingBox();
   assert.ok((await first.getByRole("button").first().boundingBox()).height >= 48);
   const heroBounds = await hero.boundingBox();
   assert.equal(heroBounds.height, 500);
-  assert.equal(list.y - (heroBounds.y + heroBounds.height), 6);
+  assert.equal(list.y - (heroBounds.y + heroBounds.height), 16);
   assert.match(await hero.innerText(), /12\s*\/ 25 分钟[\s\S]*示例任务 3/);
   const number = hero.locator(".focus-number");
   const numberRect = await number.boundingBox();

@@ -12,8 +12,10 @@ export interface TaskApi {
   list(): Promise<TodayBody>;
   current(): Promise<CurrentTask | null>;
   start(id: string): Promise<void>;
-  stop(): Promise<void>;
+  stop(mayDispatch?: () => boolean): Promise<void>;
   done(id: string): Promise<void>;
+  daySpent(id: string, date: string): Promise<number | null>;
+  addTime(id: string, date: string, duration: number, mayDispatch?: () => boolean): Promise<number>;
 }
 
 export class TaskApiError extends Error {
@@ -24,8 +26,25 @@ export class TaskApiError extends Error {
   }
 }
 
+export class DispatchCancelled extends TaskApiError {
+  constructor() {
+    super("SP 请求已取消");
+    this.name = "DispatchCancelled";
+  }
+}
+
 export const validTaskId = (id: unknown): id is string =>
   typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
+
+const MAX_DAY_MS = 24 * 60 * 60 * 1000;
+
+function validateDate(date: string) {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(date) && !date.startsWith("0000-")) {
+    const parsed = new Date(`${date}T00:00:00.000Z`);
+    if (Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date) return;
+  }
+  throw new TaskApiError("工时日期无效");
+}
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -40,6 +59,23 @@ function identity(value: unknown): CurrentTask {
     throw new TaskApiError("SP 返回了无法识别的任务");
   }
   return { id, title, ...(validTaskId(parentId) ? { parentId } : {}) };
+}
+
+function dayTotal(value: unknown, id: string, date: string): number | null {
+  const task = record(value);
+  if (task.id !== id) throw new TaskApiError("SP 返回了不同的任务");
+  // Only a confirmed leaf with a supported day ledger can receive time.
+  if (!Array.isArray(task.subTaskIds) || task.subTaskIds.length !== 0) return null;
+  const ledger = task.timeSpentOnDay;
+  if (!ledger || typeof ledger !== "object" || Array.isArray(ledger)) return null;
+  if (!Object.hasOwn(ledger, date)) return 0;
+  const total = (ledger as Record<string, unknown>)[date];
+  return typeof total === "number" &&
+    Number.isSafeInteger(total) &&
+    total >= 0 &&
+    total <= MAX_DAY_MS
+    ? total
+    : null;
 }
 
 /** Today membership comes from /tasks; the virtual tag carries only rank. */
@@ -152,7 +188,12 @@ const directRequest: Transport = (url, opts) =>
   });
 
 export function createTaskApi(secret = panelSecret, request: Transport = directRequest): TaskApi {
-  async function call(path: string, method = "GET", body?: unknown): Promise<unknown> {
+  async function call(
+    path: string,
+    method = "GET",
+    body?: unknown,
+    mayDispatch?: () => boolean,
+  ): Promise<unknown> {
     const [base, token] = await Promise.all([
       secret("SUPER_PRODUCTIVITY_API"),
       secret("SUPER_PRODUCTIVITY_TOKEN"),
@@ -174,6 +215,9 @@ export function createTaskApi(secret = panelSecret, request: Transport = directR
     } catch {
       throw new TaskApiError("SP 地址配置无效");
     }
+    // Configuration reads above can yield while a previously authorized action
+    // goes stale. Check again with no async work before the transport starts.
+    if (mayDispatch && !mayDispatch()) throw new DispatchCancelled();
     let response: Response;
     try {
       response = await request(url, {
@@ -224,11 +268,29 @@ export function createTaskApi(secret = panelSecret, request: Transport = directR
     async start(id) {
       await call(`${taskPath(id)}/start`, "POST");
     },
-    async stop() {
-      await call("/task-control/stop", "POST");
+    async stop(mayDispatch) {
+      await call("/task-control/stop", "POST", undefined, mayDispatch);
     },
     async done(id) {
       await call(taskPath(id), "PATCH", { isDone: true });
+    },
+    async daySpent(id, date) {
+      validateDate(date);
+      return dayTotal(await call(`${taskPath(id)}?source=active`), id, date);
+    },
+    async addTime(id, date, duration, mayDispatch) {
+      validateDate(date);
+      if (!Number.isSafeInteger(duration) || duration <= 0 || duration > MAX_DAY_MS) {
+        throw new TaskApiError("工时时长无效");
+      }
+      const data = await call(`${taskPath(id)}/time`, "POST", { date, duration }, mayDispatch);
+      try {
+        const total = dayTotal(data, id, date);
+        if (total !== null && total >= duration) return total;
+      } catch {
+        // An invalid acknowledgement does not prove the write was rejected.
+      }
+      throw new TaskApiError("SP 返回了无法核对的工时", true);
     },
   };
 }

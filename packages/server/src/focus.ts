@@ -4,14 +4,48 @@ import {
   type CurrentTask,
   type FocusState,
 } from "@mira-panel/shared";
-import { TaskApiError, type TaskApi } from "./data/superProductivity.ts";
-import type { FocusReview, FocusSnapshot } from "./focusStore.ts";
+import { DispatchCancelled, TaskApiError, type TaskApi } from "./data/superProductivity.ts";
+import { MAX_DAY_MS, type FocusReview, type FocusSnapshot } from "./focusStore.ts";
+
+const LOCK_GRACE_MS = 3 * 60_000;
+type Deferred = () => Promise<void>;
+type Absence = {
+  since: number;
+  original: Promise<CurrentTask | null | undefined>;
+  last: CurrentTask | null;
+  cancel: () => void;
+  processing: boolean;
+  returnedAt?: number;
+};
+
+function defer(fn: Deferred, delayMs: number): () => void {
+  const timer = setTimeout(() => {
+    void fn().catch(() => console.warn("[mira-panel] Cannot process delayed focus stop"));
+  }, delayMs);
+  timer.unref();
+  return () => clearTimeout(timer);
+}
+
+function localDay(ms: number): string {
+  const date = new Date(ms);
+  return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+    .map((n, i) => String(n).padStart(i ? 2 : 4, "0"))
+    .join("-");
+}
+
+function eligibleDuration(review: FocusReview): number | null {
+  const { credit, startedAt, endedAt } = review;
+  if (review.status !== "pending" || !credit || credit.attempted || endedAt === null) return null;
+  if (localDay(startedAt) !== credit.date || localDay(endedAt) !== credit.date) return null;
+  const duration = endedAt - startedAt;
+  return duration > 0 && credit.baseline + duration <= MAX_DAY_MS ? duration : null;
+}
 
 export const IDLE_FOCUS: FocusState = { phase: "idle", startedAt: null, endsAt: null };
 export type TaskAction =
   | { kind: "start" | "done"; id: string }
   | { kind: "pause" }
-  | { kind: "review"; startedAt: number };
+  | { kind: "review"; startedAt: number; decision?: "credit" | "ignore" };
 
 export type ActionResult =
   | "ok"
@@ -20,13 +54,15 @@ export type ActionResult =
   | "unavailable"
   | "uncertain"
   | "refresh-failed"
-  | "save-failed";
+  | "save-failed"
+  | "credit-conflict";
 
 interface FocusDeps {
-  api: Pick<TaskApi, "start" | "stop" | "done">;
+  api: Pick<TaskApi, "start" | "stop" | "done" | "daySpent" | "addTime">;
   readCurrent: () => Promise<CurrentTask | null>;
   lastCurrent?: () => CurrentTask | null;
   refreshList: (id: string) => Promise<boolean>;
+  refreshEffort: () => Promise<void>;
   canSelect: (id: string) => Promise<boolean>;
   locked: () => boolean;
   publish: () => void;
@@ -34,6 +70,7 @@ interface FocusDeps {
   now?: () => number;
   workMs?: number;
   breakMs?: number;
+  schedule?: (fn: Deferred, delayMs: number) => () => void;
 }
 
 export function createFocus(deps: FocusDeps) {
@@ -42,7 +79,9 @@ export function createFocus(deps: FocusDeps) {
   let saved = state;
   let pending: { key: string; result: Promise<ActionResult> } | undefined;
   let operationVersion = 0;
-  let away: { startedAt: number } | undefined;
+  let unlockVersion = 0;
+  let away: Absence | undefined;
+  const schedule = deps.schedule ?? defer;
 
   function update(next: FocusSnapshot) {
     state = next;
@@ -89,15 +128,75 @@ export function createFocus(deps: FocusDeps) {
     return result;
   }
 
-  async function execute(action: TaskAction): Promise<ActionResult> {
-    if (deps.locked()) return "locked";
-    if (action.kind === "review") {
-      const { reviews = [], ...clock } = state;
-      const [review, ...remaining] = reviews;
-      if (review?.startedAt !== action.startedAt || review.endedAt === null) return "unavailable";
-      update(remaining.length ? { ...clock, reviews: remaining } : clock);
+  function updateReviews(reviews: FocusReview[]) {
+    const { reviews: _, ...clock } = state;
+    update(reviews.length ? { ...clock, reviews } : clock);
+  }
+
+  async function resolveReview(
+    action: Extract<TaskAction, { kind: "review" }>,
+  ): Promise<ActionResult> {
+    const [review, ...remaining] = state.reviews ?? [];
+    if (review?.startedAt !== action.startedAt || review.endedAt === null) return "unavailable";
+    if (action.decision !== "credit") {
+      updateReviews(remaining);
       return "ok";
     }
+
+    const duration = eligibleDuration(review);
+    const credit = review.credit;
+    if (!duration || !credit || !deps.store) return "credit-conflict";
+    const version = unlockVersion;
+    const mayDispatch = () => !deps.locked() && unlockVersion === version;
+    const attempted: FocusReview = { ...review, credit: { ...credit, attempted: true } };
+    const restore = () => updateReviews([review, ...remaining]);
+    const checkSP = () => updateReviews([{ ...attempted, status: "check-sp" }, ...remaining]);
+
+    // A process restart or an uncertain write must never replay an additive POST.
+    updateReviews([attempted, ...remaining]);
+    if (!(await save())) {
+      restore();
+      return "save-failed";
+    }
+    try {
+      const [tracker, total] = await Promise.all([
+        deps.readCurrent(),
+        deps.api.daySpent(credit.taskId, credit.date),
+      ]);
+      if (!mayDispatch()) {
+        restore();
+        return "locked";
+      }
+      if (tracker?.id === credit.taskId || total !== credit.baseline) {
+        checkSP();
+        return "credit-conflict";
+      }
+    } catch {
+      restore(); // The POST has not been attempted.
+      return "unavailable";
+    }
+    try {
+      const updated = await deps.api.addTime(credit.taskId, credit.date, duration, mayDispatch);
+      if (updated !== credit.baseline + duration) {
+        checkSP();
+        return "uncertain";
+      }
+    } catch (err) {
+      if (err instanceof DispatchCancelled) {
+        restore();
+        return "locked";
+      }
+      checkSP();
+      return err instanceof TaskApiError && !err.uncertain ? "unavailable" : "uncertain";
+    }
+    updateReviews(remaining);
+    void deps.refreshEffort().catch(() => undefined);
+    return "ok";
+  }
+
+  async function execute(action: TaskAction): Promise<ActionResult> {
+    if (deps.locked()) return "locked";
+    if (action.kind === "review") return resolveReview(action);
     if ("id" in action && !(await deps.canSelect(action.id))) return "unavailable";
     if (action.kind === "pause" && state.phase === "break") {
       try {
@@ -153,10 +252,88 @@ export function createFocus(deps: FocusDeps) {
     return "refresh-failed";
   }
 
+  async function processAbsence(absence: Absence): Promise<ActionResult> {
+    const stillAway = () => away === absence && deps.locked();
+    const previous = state.reviews ?? [];
+    // A restored, unfinished review is not permission to try another stop.
+    if (!stillAway() || previous.at(-1)?.endedAt === null) return "ok";
+    const original = await absence.original;
+    if (!stillAway() || original === null) return "ok";
+    if (!original && !absence.last && state.phase !== "work" && state.phase !== "uncertain") {
+      return "ok";
+    }
+    const before = state;
+    const title = (original ?? absence.last)?.title;
+    const review: FocusReview = {
+      startedAt: Math.max(absence.since, now()),
+      endedAt: null,
+      status: "check-sp",
+      ...(title ? { taskTitle: title.slice(0, 500) } : {}),
+    };
+    updateReviews([...previous, review]);
+    if (!original) return "ok";
+    const reserved = await save();
+    if (!stillAway()) {
+      update(before);
+      return "ok";
+    }
+    if (!reserved) return "save-failed";
+    const current = await deps.readCurrent().catch(() => undefined);
+    // SP already stopped or switched tasks; drop the provisional review.
+    if (!stillAway() || (current !== undefined && current?.id !== original.id)) {
+      update(before);
+      return "ok";
+    }
+    if (!current) return "unavailable";
+    try {
+      // The unconditional SP stop cannot be recalled after dispatch. The
+      // adapter checks the token again after resolving its credentials.
+      await deps.api.stop(stillAway);
+    } catch (err) {
+      if (err instanceof DispatchCancelled) {
+        update(before);
+        return "ok";
+      }
+      await deps.readCurrent().catch(() => undefined);
+      return "uncertain";
+    }
+    const stoppedAt = now();
+    if ((await deps.readCurrent().catch(() => undefined)) !== null) return "uncertain";
+
+    const date = localDay(stoppedAt);
+    const baseline = stillAway()
+      ? await deps.api.daySpent(current.id, date).catch(() => null)
+      : null;
+    const status =
+      absence.returnedAt !== undefined && absence.returnedAt <= stoppedAt ? "check-sp" : "pending";
+    const credit =
+      baseline !== null && status === "pending" && stillAway()
+        ? { taskId: current.id, date, baseline }
+        : undefined;
+    // The grace period was already recorded by SP. Count only from its ack.
+    update({
+      ...IDLE_FOCUS,
+      reviews: [
+        ...previous,
+        { ...review, startedAt: stoppedAt, status, ...(credit ? { credit } : {}) },
+      ],
+    });
+    return "ok";
+  }
+
   return {
     snapshot(): FocusState {
       const { reviews, ...clock } = state;
-      return reviews?.length ? { ...clock, review: reviews[0] } : clock;
+      const review = reviews?.[0];
+      if (!review) return clock;
+      const { credit: _, ...visible } = review;
+      return {
+        ...clock,
+        review: {
+          ...visible,
+          ...(deps.store && eligibleDuration(review) ? { canCredit: true } : {}),
+        },
+      };
     },
     async adoptActiveRound(readTracker: () => Promise<CurrentTask | null>): Promise<void> {
       if (!canAdoptActiveRound()) return;
@@ -175,59 +352,40 @@ export function createFocus(deps: FocusDeps) {
     },
     execute(action: TaskAction): Promise<ActionResult> {
       if (deps.locked()) return Promise.resolve("locked");
-      const key = `${action.kind}:${"id" in action ? action.id : "startedAt" in action ? action.startedAt : ""}`;
+      const key =
+        action.kind === "review"
+          ? `review:${action.startedAt}:${action.decision ?? "ignore"}`
+          : `${action.kind}:${"id" in action ? action.id : ""}`;
       if (pending) return pending.key === key ? pending.result : Promise.resolve("busy");
       return run(key, () => execute(action));
     },
     async leave(): Promise<void> {
-      // One attempt per explicit absence. Lease expiry never calls this method.
-      if (away) return;
-      const absence = { startedAt: now() };
+      // Explicit signals arm the grace period; expiry and disconnect do not.
+      if (away || !deps.locked()) return;
+      const absence: Absence = {
+        since: now(),
+        last: deps.lastCurrent?.() ?? null,
+        original: deps.readCurrent().catch(() => undefined),
+        cancel: () => undefined,
+        processing: false,
+      };
       away = absence;
-      await run("leave", async () => {
-        // An open snapshot after restart is a reminder, not permission to replay a stop.
-        const previous = state.reviews ?? [];
-        if (previous.at(-1)?.endedAt === null) return "ok";
-        const last = deps.lastCurrent?.();
-        let current: CurrentTask | null = null;
-        try {
-          if (away === absence && deps.locked()) current = await deps.readCurrent();
-        } catch {
-          // Preserve the need to review when SP is asleep or the tunnel is gone.
-        }
-        if (!current && !last && state.phase !== "work" && state.phase !== "uncertain") return "ok";
-        const review: FocusReview = {
-          startedAt: absence.startedAt,
-          endedAt: null,
-          status: "check-sp",
-        };
-        const title = (current ?? last)?.title;
-        if (title) review.taskTitle = title.slice(0, 500);
-        // The local focus round is over; the review and SP tracker independently
-        // say whether we confirmed the upstream stop.
-        update({ ...IDLE_FOCUS, reviews: [...previous, review] });
-        if (!current || away !== absence || !deps.locked()) return "ok";
-
-        // SP's stop has no conditional task ID. Use a fresh read, one attempt,
-        // and read back null; never retry an ambiguous stop.
-        const saving = save();
-        let stopped = false;
-        try {
-          await deps.api.stop();
-          stopped = (await deps.readCurrent()) === null;
-        } catch {
-          await deps.readCurrent().catch(() => null);
-        }
-        await saving;
-        if (stopped) update({ ...state, reviews: [...previous, { ...review, status: "pending" }] });
-        return "ok";
-      });
+      absence.cancel = schedule(async () => {
+        if (away !== absence || !deps.locked()) return;
+        absence.processing = true;
+        await run("leave", () => processAbsence(absence));
+      }, LOCK_GRACE_MS);
     },
     async returned(): Promise<void> {
       const endedAt = now();
-      const wasAway = !!away;
+      unlockVersion++;
+      const absence = away;
       away = undefined;
-      if (!wasAway && state.reviews?.at(-1)?.endedAt !== null) return;
+      if (absence) {
+        absence.returnedAt = endedAt;
+        absence.cancel();
+      }
+      if (!absence?.processing && state.reviews?.at(-1)?.endedAt !== null) return;
       await run("return", async () => {
         const reviews = state.reviews ?? [];
         const review = reviews.at(-1);

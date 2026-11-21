@@ -126,11 +126,13 @@ async function onTaskAction(kind: "done" | "start" | "pause", id?: string): Prom
   await postTaskAction(path);
 }
 
-async function onReview(startedAt: number): Promise<void> {
-  await postTaskAction("/api/today/review", { startedAt });
+type ReviewRequest = { startedAt: number; decision: "credit" | "ignore" };
+
+async function onReview(startedAt: number, decision: ReviewRequest["decision"]): Promise<void> {
+  await postTaskAction("/api/today/review", { startedAt, decision });
 }
 
-async function postTaskAction(path: string, review?: { startedAt: number }): Promise<void> {
+async function postTaskAction(path: string, review?: ReviewRequest): Promise<void> {
   if (locked.value || taskPending.value || connectionNotice.value) return;
   taskPending.value = true;
   taskNotice.value = null;
@@ -143,24 +145,24 @@ async function postTaskAction(path: string, review?: { startedAt: number }): Pro
       body: review && JSON.stringify(review),
     });
     const result = (await res.json().catch(() => null))?.result;
-    taskNotice.value =
-      result === "ok"
-        ? null
-        : result === "save-failed"
-          ? "操作已生效，但番茄状态未保存"
-          : result === "refresh-failed"
-            ? "操作已提交，状态尚未确认"
-            : result === "uncertain"
-              ? "操作结果未确认，请查看 SP"
-              : res.status === 403
-                ? "面板已锁定"
-                : res.status === 409
-                  ? "另一操作正在处理"
-                  : review
-                    ? "无法确认，请刷新数据后重试"
-                    : "操作失败，请检查 SP";
+    if (result === "ok") return;
+    const crediting = review?.decision === "credit";
+    if (res.status === 403) taskNotice.value = "面板已锁定";
+    else if (result === "credit-conflict") taskNotice.value = "无法补记，请核对 SP";
+    else if (res.status === 409) taskNotice.value = "另一操作正在处理";
+    else if (result === "save-failed")
+      taskNotice.value = crediting ? "补记状态未保存，请核对 SP" : "操作已生效，但番茄状态未保存";
+    else if (result === "refresh-failed") taskNotice.value = "操作已提交，状态尚未确认";
+    else if (result === "uncertain")
+      taskNotice.value = crediting ? "补记结果未确认，请核对 SP" : "操作结果未确认，请查看 SP";
+    else taskNotice.value = review ? "无法处理该时段" : "操作失败，请检查 SP";
   } catch {
-    taskNotice.value = review ? "无法确认，请刷新数据后重试" : "操作结果未确认，请查看 SP";
+    taskNotice.value =
+      review?.decision === "credit"
+        ? "补记结果未确认，请核对 SP"
+        : review
+          ? "无法处理该时段"
+          : "操作结果未确认，请查看 SP";
   } finally {
     taskPending.value = false;
   }

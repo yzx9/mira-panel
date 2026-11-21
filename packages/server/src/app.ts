@@ -45,11 +45,11 @@ function toArrayBuffer(body: Uint8Array | string): ArrayBuffer | string {
 
 export function createApp(deps: AppDeps): Hono {
   const app = new Hono();
-  const returned = (locked: boolean) => {
-    if (!locked) void deps.focus.returned();
+  const returned = () => {
+    void deps.focus.returned();
   };
-  deps.lock.onChange(returned);
-  returned(deps.lock.isLocked());
+  deps.lock.onUnlock(returned);
+  if (!deps.lock.isLocked()) returned();
 
   // Strip response bodies from HEAD: the old send() wrote the Content-Length
   // of the GET body but an empty payload, and curl -I / watchdogs rely on it.
@@ -78,17 +78,22 @@ export function createApp(deps: AppDeps): Hono {
       if (!validTaskId(id)) return c.text("Bad task id", 400);
       action = { kind, id };
     } else if (kind === "review") {
-      const startedAt: unknown = (await c.req.json().catch(() => null))?.startedAt;
+      const body = await c.req.json().catch(() => null);
+      const startedAt: unknown = body?.startedAt;
+      const decision: unknown = body?.decision;
       if (typeof startedAt !== "number" || !Number.isSafeInteger(startedAt) || startedAt < 0) {
         return c.text("Bad review timestamp", 400);
       }
-      action = { kind, startedAt };
+      if (decision !== undefined && decision !== "credit" && decision !== "ignore") {
+        return c.text("Bad review decision", 400);
+      }
+      action = { kind, startedAt, decision };
     } else {
       action = { kind };
     }
     const result = await deps.focus.execute(action);
     if (result === "locked") return c.text("Panel is locked", 403);
-    if (result === "busy") return c.json({ result }, 409);
+    if (result === "busy" || result === "credit-conflict") return c.json({ result }, 409);
     if (result === "unavailable" || result === "uncertain") return c.json({ result }, 502);
     return c.json({ result });
   };

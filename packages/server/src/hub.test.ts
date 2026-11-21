@@ -181,6 +181,8 @@ test("the first focus read after boot picks up a live SP task without a task wri
       start: noWrites,
       stop: noWrites,
       done: noWrites,
+      daySpent: noWrites,
+      addTime: noWrites,
     },
   });
   const result = payloadFor("today:focus-rail", await hub.get("focus"));
@@ -196,7 +198,12 @@ test("focus is private while locked and only Today receives the review task titl
   const endedAt = Date.now();
   const review = { status: "pending" as const, startedAt, endedAt };
   const taskTitle = "Only on Today";
-  const focus = { phase: "idle", startedAt: null, endsAt: null, review: { ...review, taskTitle } };
+  const focus = {
+    phase: "idle",
+    startedAt: null,
+    endsAt: null,
+    review: { ...review, taskTitle, canCredit: true },
+  };
   const lock = fakeLock(true);
   const hub = createHub("b1", defs({ fetches: 0 }, { focus: () => focus }, 60_000), lock);
   const clock = fakeConn();

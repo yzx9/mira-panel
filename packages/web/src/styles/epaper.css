@@ -703,11 +703,20 @@ main.today-main {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.focus-review button {
-  justify-self: start;
+.focus-review-actions {
+  display: flex;
+  gap: 20px;
+}
+.focus-review-actions button {
   min-height: 56px;
   padding: 8px 20px;
   font-size: 30px;
+}
+.focus-review-actions button:disabled {
+  border-style: dashed;
+  background: #fff;
+  color: #000;
+  cursor: default;
 }
 .focus-number {
   align-self: center;
@@ -767,6 +776,7 @@ main.today-main {
   margin-right: 16px;
 }
 .today-list {
+  padding-block: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 86px;
   grid-template-rows: minmax(0, 1fr);
@@ -776,7 +786,11 @@ main.today-main {
   table-layout: fixed;
   align-self: start;
 }
-/* Ten rows leave room between 48px touch targets and fill the list area. */
+/* Spread spare height over a full page without stretching a short one. */
+.today-list table.today-page-full {
+  height: 100%;
+}
+/* Keep at least 110px per row and separate the 48px touch targets. */
 .today-list table.rows td {
   height: 110px;
   box-sizing: border-box;

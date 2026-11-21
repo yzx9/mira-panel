@@ -59,7 +59,11 @@ async function testApp(
     hub: stubHub,
     focus: {
       async execute(action) {
-        focusEvents.push(action.kind === "review" ? `review:${action.startedAt}` : action.kind);
+        focusEvents.push(
+          action.kind === "review"
+            ? `review:${action.startedAt}:${action.decision ?? "ignore"}`
+            : action.kind,
+        );
         return "ok";
       },
       async leave() {
@@ -203,8 +207,10 @@ test("review acknowledgement is a guarded write with an interval timestamp", asy
     400,
   );
   assert.equal((await review('{"startedAt":-1}')).status, 400);
+  assert.equal((await review('{"startedAt":123,"decision":"edit"}')).status, 400);
   assert.equal((await review('{"startedAt":123}')).status, 200);
-  assert.deepEqual(focusEvents, ["return", "review:123"]);
+  assert.equal((await review('{"startedAt":124,"decision":"credit"}')).status, 200);
+  assert.deepEqual(focusEvents, ["return", "review:123:ignore", "review:124:credit"]);
 });
 
 test("an unconfigured PIN makes unlock answer 503", async () => {

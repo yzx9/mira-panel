@@ -86,6 +86,26 @@ test("an unconfigured PIN reports configured:false, never unlocks", async () => 
   assert.equal(lock.pinConfigured(), false);
 });
 
+test("unlock hooks run at lease issuance before the public broadcast", async () => {
+  const { lock } = await testLock(["1234"], 60_000);
+  const events: string[] = [];
+  let issued!: () => void;
+  const inMemory = new Promise<void>((resolve) => {
+    issued = resolve;
+  });
+  lock.onUnlock(() => {
+    assert.equal(lock.isLocked(), false);
+    events.push("issued");
+    issued();
+  });
+  lock.onChange((locked) => events.push(locked ? "locked" : "broadcast"));
+  const pending = lock.unlockWithPin("1234");
+  await inMemory;
+  assert.deepEqual(events, ["issued"]);
+  await pending;
+  assert.deepEqual(events, ["issued", "broadcast"]);
+});
+
 test("lease expiry re-locks and notifies; lockAll does the same on demand", async () => {
   const { lock } = await testLock(["1234"], 40);
   const events: boolean[] = [];

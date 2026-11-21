@@ -59,6 +59,8 @@ export interface LockView {
 }
 
 export interface LockModule extends LockView {
+  /** In-memory unlock edge, before persistence; used to cancel queued writes. */
+  onUnlock(cb: () => void): () => void;
   /** Sync cached flag for SSR bootstrap: a PIN is configured. */
   pinConfigured(): boolean;
   /** Drop every lease — the lock button. Persists + notifies. */
@@ -127,6 +129,7 @@ export async function createLock(opts: LockOptions): Promise<LockModule> {
   let lastAttempt = 0;
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   const listeners = new Set<(locked: boolean) => void>();
+  const unlockListeners = new Set<() => void>();
 
   // ------------------------------------------------------------ persistence
 
@@ -201,6 +204,7 @@ export async function createLock(opts: LockOptions): Promise<LockModule> {
   async function issueAndNotify(device: string, ms: number): Promise<void> {
     const wasLocked = isLocked();
     issueLease(device, ms);
+    if (wasLocked) for (const cb of unlockListeners) cb();
     await persist();
     if (wasLocked && !isLocked()) for (const cb of listeners) cb(false);
   }
@@ -267,6 +271,10 @@ export async function createLock(opts: LockOptions): Promise<LockModule> {
     unlockWithPin,
     setPresence,
     warm,
+    onUnlock(cb) {
+      unlockListeners.add(cb);
+      return () => unlockListeners.delete(cb);
+    },
     onChange(cb) {
       listeners.add(cb);
       return () => listeners.delete(cb);

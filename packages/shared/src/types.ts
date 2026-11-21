@@ -140,6 +140,8 @@ export interface FocusState {
     endedAt: number | null;
     status: "pending" | "check-sp";
     taskTitle?: string;
+    /** Only on the Today detail projection, never on the rail. */
+    canCredit?: boolean;
   };
 }
 

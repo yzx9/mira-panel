@@ -181,6 +181,7 @@ function projectImpl(topic: TopicId, s: AnySourceState): TopicPayloadMap[TopicId
             endedAt: review.endedAt,
             status: review.status,
             ...(topic === "today:focus" && review.taskTitle ? { taskTitle: review.taskTitle } : {}),
+            ...(topic === "today:focus" && review.canCredit ? { canCredit: true } : {}),
           },
         }),
       };
@@ -515,6 +516,9 @@ export async function createPanelServices(
     async refreshList(id) {
       const list = payloadFor("today:full", await hub.forceRefresh("today"));
       return list.ok && list.rows?.some((row) => row.id === id) === false;
+    },
+    async refreshEffort() {
+      await hub.forceRefresh("today");
     },
     async canSelect(id) {
       const list = payloadFor("today:full", await hub.get("today"));

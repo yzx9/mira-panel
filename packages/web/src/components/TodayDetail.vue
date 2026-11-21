@@ -21,7 +21,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   action: [kind: "done" | "start" | "pause", id?: string];
-  review: [startedAt: number];
+  review: [startedAt: number, decision: "credit" | "ignore"];
 }>();
 const rows = computed(() => props.today.rows ?? []);
 const page = ref(1);
@@ -66,20 +66,26 @@ function turn(delta: number): void {
 <template>
   <section class="card wide focus-card" aria-label="番茄钟">
     <div v-if="review && review.endedAt !== null" class="focus-review" aria-label="锁屏时段待确认">
-      <h1>{{ review.status === "pending" ? "刚才这段时间在做什么？" : "请核对锁屏时段的计时" }}</h1>
+      <h1>{{ review.status === "check-sp" ? "计时待核对" : "锁屏时段" }}</h1>
       <p>
         {{ reviewWindow }}<template v-if="review.taskTitle"> · {{ review.taskTitle }}</template>
       </p>
-      <p>
-        {{
-          review.status === "pending"
-            ? "休息了就直接确认；如果还在工作，请到 SP 核对后补记。"
-            : "面板未确认停表，请先到 SP 查看实际计时。"
-        }}
-      </p>
-      <button type="button" :disabled="blocked" @click="emit('review', review.startedAt)">
-        已处理
-      </button>
+      <div class="focus-review-actions">
+        <button
+          type="button"
+          :disabled="blocked || !review.canCredit"
+          @click="emit('review', review.startedAt, 'credit')"
+        >
+          记到原任务
+        </button>
+        <button
+          type="button"
+          :disabled="blocked"
+          @click="emit('review', review.startedAt, 'ignore')"
+        >
+          忽略
+        </button>
+      </div>
     </div>
     <h1 v-else class="focus-number">
       {{ readout.elapsed }}<span> / {{ readout.target }} 分钟</span>
@@ -105,7 +111,7 @@ function turn(delta: number): void {
     </div>
   </section>
   <section class="card wide today-list" aria-label="今日待办">
-    <table class="rows">
+    <table class="rows" :class="{ 'today-page-full': visible.length === TODAY_PAGE_ROWS }">
       <tbody>
         <tr v-if="visible.length === 0">
           <td class="empty" colspan="5">{{ today.rows === null ? "无法读取待办" : "暂无待办" }}</td>

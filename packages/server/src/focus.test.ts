@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { focusReadout, type CurrentTask } from "@mira-panel/shared";
-import { TaskApiError } from "./data/superProductivity.ts";
+import { DispatchCancelled, TaskApiError } from "./data/superProductivity.ts";
 import { createFocus } from "./focus.ts";
 
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -21,6 +21,12 @@ function fixture(store?: Awaited<ReturnType<typeof openFocusStore>>) {
   let stops = 0;
   let done = 0;
   let readback = true;
+  let grace: { at: number; run: () => Promise<void> } | undefined;
+  let beforeStop: (() => Promise<void>) | undefined;
+  let baseline: number | null = 0;
+  let addTimeout = false;
+  const credits: { id: string; date: string; duration: number }[] = [];
+  let effortRefreshes = 0;
   const log = () => {
     if (current) worklog.push([current.id, now - began]);
   };
@@ -33,7 +39,9 @@ function fixture(store?: Awaited<ReturnType<typeof openFocusStore>>) {
         began = now;
         current = { id, title: id };
       },
-      async stop() {
+      async stop(mayDispatch) {
+        if (beforeStop) await beforeStop();
+        if (mayDispatch && !mayDispatch()) throw new DispatchCancelled();
         stops++;
         log();
         current = null;
@@ -42,6 +50,16 @@ function fixture(store?: Awaited<ReturnType<typeof openFocusStore>>) {
       async done() {
         done++;
       },
+      async daySpent() {
+        return baseline;
+      },
+      async addTime(id, date, duration, mayDispatch) {
+        if (mayDispatch && !mayDispatch()) throw new DispatchCancelled();
+        credits.push({ id, date, duration });
+        baseline = (baseline ?? 0) + duration;
+        if (addTimeout) throw new TaskApiError("timeout", true);
+        return baseline;
+      },
     },
     async readCurrent() {
       if (offline) throw new TaskApiError("offline");
@@ -49,6 +67,16 @@ function fixture(store?: Awaited<ReturnType<typeof openFocusStore>>) {
     },
     async refreshList() {
       return readback;
+    },
+    async refreshEffort() {
+      effortRefreshes++;
+    },
+    schedule(run, delay) {
+      const timer = { at: now + delay, run };
+      grace = timer;
+      return () => {
+        if (grace === timer) grace = undefined;
+      };
     },
     async canSelect(id) {
       return id !== "missing";
@@ -60,6 +88,23 @@ function fixture(store?: Awaited<ReturnType<typeof openFocusStore>>) {
   return {
     focus,
     worklog,
+    credits,
+    refreshes: () => effortRefreshes,
+    setBaseline: (value: number | null) => {
+      baseline = value;
+    },
+    timeoutOnAdd: () => {
+      addTimeout = true;
+    },
+    beforeStop: (fn: () => Promise<void>) => {
+      beforeStop = fn;
+    },
+    async fireGrace() {
+      if (!grace || now < grace.at) return;
+      const { run } = grace;
+      grace = undefined;
+      await run();
+    },
     lock: () => {
       locked = true;
     },
@@ -161,12 +206,18 @@ test("explicit lock stops the active task once and persists a review through res
   await f.focus.execute({ kind: "start", id: "A" });
   f.at(12);
   f.lock();
-  await Promise.all([f.focus.leave(), f.focus.leave()]);
+  await f.focus.leave();
+  f.at(14.99);
+  await f.focus.leave(); // duplicates do not extend the first deadline
+  await f.fireGrace();
+  assert.equal(f.calls().stops, 0);
+  f.at(15);
+  await f.fireGrace();
   assert.equal(f.focus.snapshot().phase, "idle");
   assert.equal(f.tracked(), null);
-  assert.deepEqual(f.worklog, [["A", 12 * 60_000]]);
+  assert.deepEqual(f.worklog, [["A", 15 * 60_000]]);
   assert.equal(f.calls().stops, 1);
-  const review = { status: "pending", taskTitle: "A", startedAt: 12 * 60_000, endedAt: null };
+  const review = { status: "pending", taskTitle: "A", startedAt: 15 * 60_000, endedAt: null };
   assert.deepEqual(f.focus.snapshot().review, review);
   assert.equal(await f.focus.execute({ kind: "review", startedAt: review.startedAt }), "locked");
 
@@ -174,9 +225,14 @@ test("explicit lock stops the active task once and persists a review through res
   next.lock();
   await next.focus.leave(); // a restored open interval never replays the stop
   next.at(30);
+  await next.fireGrace();
   next.unlock();
   await next.focus.returned();
-  assert.deepEqual(next.focus.snapshot().review, { ...review, endedAt: 30 * 60_000 });
+  assert.deepEqual(next.focus.snapshot().review, {
+    ...review,
+    status: "check-sp",
+    endedAt: 30 * 60_000,
+  });
   const reopened = fixture(await openFocusStore(file));
   assert.deepEqual(reopened.focus.snapshot(), next.focus.snapshot());
   assert.deepEqual(next.calls(), { starts: 0, stops: 0, done: 0 });
@@ -197,14 +253,16 @@ test("consecutive absences stay separate until each has been reviewed", async ()
     f.at(minute);
     f.lock();
     await f.focus.leave();
+    f.at(minute + 3);
+    await f.fireGrace();
     f.at(minute + 15);
     f.unlock();
     await f.focus.returned();
   }
   assert.equal(f.focus.snapshot().review?.taskTitle, "A");
-  assert.equal(await f.focus.execute({ kind: "review", startedAt: 10 * 60_000 }), "ok");
+  assert.equal(await f.focus.execute({ kind: "review", startedAt: 13 * 60_000 }), "ok");
   assert.deepEqual(f.focus.snapshot().review, {
-    startedAt: 40 * 60_000,
+    startedAt: 43 * 60_000,
     endedAt: 55 * 60_000,
     status: "pending",
     taskTitle: "B",
@@ -216,6 +274,8 @@ test("away without an active task does not stop SP or create a review", async ()
   const f = fixture();
   f.lock();
   await f.focus.leave();
+  f.at(3);
+  await f.fireGrace();
   f.unlock();
   await f.focus.returned();
   assert.equal(f.focus.snapshot().review, undefined);
@@ -228,6 +288,8 @@ test("unconfirmed stop leaves a manual review and does not retry", async () => {
   f.loseReadbackOnStop();
   f.lock();
   await f.focus.leave();
+  f.at(3);
+  await f.fireGrace();
   f.unlock();
   await f.focus.returned();
   assert.equal(f.focus.snapshot().review?.status, "check-sp");
@@ -244,9 +306,175 @@ test("an immediate return does not send a delayed stop into a new unlocked sessi
   f.unlock();
   const back = f.focus.returned();
   await Promise.all([leave, back]);
-  assert.equal(f.focus.snapshot().review?.status, "check-sp");
+  f.at(20);
+  await f.fireGrace();
+  assert.equal(f.focus.snapshot().review, undefined);
+  assert.equal(f.focus.snapshot().startedAt, 0);
   assert.equal(f.calls().stops, 0);
   assert.equal(f.tracked(), "A");
+});
+
+test("return and relock during transport preparation cannot dispatch the old stop", async () => {
+  const f = fixture();
+  await f.focus.execute({ kind: "start", id: "A" });
+  let allowDispatch!: () => void;
+  let reached!: () => void;
+  const preparing = new Promise<void>((resolve) => {
+    reached = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    allowDispatch = resolve;
+  });
+  f.beforeStop(async () => {
+    reached();
+    await gate;
+  });
+  f.lock();
+  await f.focus.leave();
+  f.at(3);
+  const delayed = f.fireGrace();
+  await preparing;
+  f.unlock();
+  const returning = f.focus.returned();
+  f.lock();
+  await f.focus.leave();
+  allowDispatch();
+  await Promise.all([delayed, returning]);
+  assert.equal(f.tracked(), "A");
+  assert.equal(f.calls().stops, 0);
+  assert.equal(f.focus.snapshot().review, undefined);
+});
+
+test("a task changed in SP during grace is not stopped by the pending lock", async () => {
+  const f = fixture();
+  f.setExternalTask("old");
+  f.lock();
+  await f.focus.leave();
+  f.setExternalTask("new");
+  f.at(3);
+  await f.fireGrace();
+  assert.equal(f.tracked(), "new");
+  assert.equal(f.calls().stops, 0);
+  assert.equal(f.focus.snapshot().review, undefined);
+});
+
+const noon = new Date(2026, 10, 20, 12).getTime() / 60_000;
+
+async function returnedFromLock(f: ReturnType<typeof fixture>, lockAt = noon) {
+  f.setExternalTask("original");
+  f.at(lockAt);
+  f.lock();
+  await f.focus.leave();
+  f.at(lockAt + 3);
+  await f.fireGrace();
+  f.at(lockAt + 20);
+  f.unlock();
+  await f.focus.returned();
+  const review = f.focus.snapshot().review;
+  assert.ok(review);
+  return { kind: "review", startedAt: review.startedAt, decision: "credit" } as const;
+}
+
+const memoryStore = () => ({
+  initial: { phase: "idle" as const, startedAt: null, endsAt: null },
+  save: async () => {},
+});
+
+test("credit adds only time from actual stop acknowledgement, once", async () => {
+  const f = fixture(memoryStore());
+  f.beforeStop(async () => f.at(noon + 3.5)); // ack arrives after its deadline
+  const action = await returnedFromLock(f);
+  assert.equal(action.startedAt, (noon + 3.5) * 60_000);
+  assert.equal(f.focus.snapshot().review?.canCredit, true);
+  const first = f.focus.execute(action);
+  assert.equal(first, f.focus.execute(action));
+  assert.equal(await f.focus.execute({ ...action, decision: "ignore" }), "busy");
+  assert.equal(await first, "ok");
+  assert.deepEqual(f.credits, [{ id: "original", date: "2026-11-20", duration: 16.5 * 60_000 }]);
+  assert.equal(f.refreshes(), 1);
+  assert.equal(f.focus.snapshot().review, undefined);
+  assert.equal(await f.focus.execute(action), "unavailable");
+});
+
+test("ignore and unsuitable intervals do not write time to SP", async () => {
+  for (const variant of [
+    "ignore",
+    "baseline",
+    "active",
+    "midnight",
+    "parent",
+    "full-day",
+  ] as const) {
+    const f = fixture(memoryStore());
+    if (variant === "parent") f.setBaseline(null);
+    if (variant === "full-day") f.setBaseline(24 * 60 * 60_000);
+    const action = await returnedFromLock(
+      f,
+      variant === "midnight" ? new Date(2026, 10, 20, 23, 50).getTime() / 60_000 : noon,
+    );
+    if (variant === "baseline") f.setBaseline(10_000);
+    if (variant === "active") f.setExternalTask("original");
+    if (variant !== "ignore")
+      assert.equal(await f.focus.execute(action), "credit-conflict", variant);
+    assert.equal(await f.focus.execute({ ...action, decision: "ignore" }), "ok");
+    assert.deepEqual(f.credits, []);
+    assert.equal(f.focus.snapshot().review, undefined);
+  }
+});
+
+test("a timed-out additive write stays non-retryable after process restart", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "mira-credit-review-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = defaultFocusFile(dir);
+  const f = fixture(await openFocusStore(file));
+  const action = await returnedFromLock(f);
+  f.timeoutOnAdd();
+  assert.equal(await f.focus.execute(action), "uncertain");
+  assert.equal(f.credits.length, 1);
+  const next = fixture(await openFocusStore(file));
+  assert.equal(next.focus.snapshot().review?.status, "check-sp");
+  assert.equal(next.focus.snapshot().review?.canCredit, undefined);
+  assert.equal(await next.focus.execute(action), "credit-conflict");
+  assert.equal(await next.focus.execute({ ...action, decision: "ignore" }), "ok");
+  assert.deepEqual(next.credits, []);
+});
+
+test("failed cleanup after a successful write cannot expose the credit again on restart", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "mira-credit-cleanup-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = defaultFocusFile(dir);
+  const store = await openFocusStore(file);
+  let failCleanup = false;
+  const f = fixture({
+    ...store,
+    async save(snapshot) {
+      if (failCleanup && !snapshot.reviews?.length) throw new Error("disk offline");
+      await store.save(snapshot);
+    },
+  });
+  const action = await returnedFromLock(f);
+  failCleanup = true;
+  assert.equal(await f.focus.execute(action), "save-failed");
+  assert.equal(f.credits.length, 1);
+  assert.equal(f.focus.snapshot().review, undefined);
+  const next = fixture(await openFocusStore(file));
+  assert.equal(next.focus.snapshot().review?.status, "check-sp");
+  assert.equal(await next.focus.execute(action), "credit-conflict");
+  assert.deepEqual(next.credits, []);
+});
+
+test("credit makes no upstream write if it cannot reserve the attempt on disk", async () => {
+  let writable = true;
+  const f = fixture({
+    ...memoryStore(),
+    async save() {
+      if (!writable) throw new Error("disk offline");
+    },
+  });
+  const action = await returnedFromLock(f);
+  writable = false;
+  assert.equal(await f.focus.execute(action), "save-failed");
+  assert.deepEqual(f.credits, []);
 });
 
 test("a save failure reports the persistence problem without replaying the SP action", async () => {

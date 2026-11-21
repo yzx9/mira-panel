@@ -95,8 +95,8 @@ async function openFixture(
   page.on("console", (msg) => {
     // Expected HTTP errors from mocked writes are asserted in the UI below.
     const expectedWriteError =
-      /\/api\/(unlock|today\/tasks\/[a-zA-Z0-9_-]+\/done)$/.test(msg.location().url) &&
-      /status of (403|502)\b/.test(msg.text());
+      /\/api\/(unlock|today\/(review|tasks\/[a-zA-Z0-9_-]+\/done))$/.test(msg.location().url) &&
+      /status of (403|409|502)\b/.test(msg.text());
     if (!expectedWriteError && (msg.type() === "error" || /hydration|mismatch/i.test(msg.text())))
       errors.push(msg.text());
   });
@@ -447,7 +447,7 @@ try {
   await locked.context.close();
 
   const tasks = structuredClone(state);
-  tasks.today.rows = Array.from({ length: 18 }, (_, i) => ({
+  tasks.today.rows = Array.from({ length: 11 }, (_, i) => ({
     id: `task-${i + 1}`,
     title: i === 8 ? "很长的任务标题".repeat(32) : `示例任务 ${i + 1}`,
     depth: i === 2 ? 1 : 0,
@@ -467,16 +467,23 @@ try {
   assert.equal(await first.locator(".today-effort").innerText(), "20m/1h");
   assert.equal(await taskRows.nth(5).locator(".today-when").innerText(), "18:11");
   assert.equal(await taskRows.nth(5).locator(".today-effort").innerText(), "1h30m/—");
-  assert.ok(before.height >= 110);
+  const heights = await taskRows.evaluateAll((rows) =>
+    rows.map((row) => row.getBoundingClientRect().height),
+  );
+  assert.ok(heights.every((height) => height >= 110));
+  assert.ok(Math.max(...heights) - Math.min(...heights) <= 1);
   const last = await taskRows.last().boundingBox();
   const list = await todayPage.page.locator(".today-list").boundingBox();
-  const unusedBelow = list.y + list.height - last.y - last.height;
-  assert.ok(
-    unusedBelow >= 0 && unusedBelow <= 40,
-    `Unexpected space below full task page: ${unusedBelow}px`,
-  );
+  assert.equal(list.height, 1144);
+  assert.equal(before.y, list.y);
+  assert.equal(before.x, list.x + 20);
+  assert.ok(Math.abs(list.y + list.height - last.y - last.height) <= 1);
+  const pager = todayPage.page.locator(".today-list .pager");
+  const pagerBounds = await pager.boundingBox();
   assert.ok((await first.getByRole("button").first().boundingBox()).height >= 48);
-  assert.equal((await hero.boundingBox()).height, 500);
+  const heroBounds = await hero.boundingBox();
+  assert.equal(heroBounds.height, 500);
+  assert.equal(list.y - (heroBounds.y + heroBounds.height), 6);
   assert.match(await hero.innerText(), /12\s*\/ 25 分钟[\s\S]*示例任务 3/);
   const number = hero.locator(".focus-number");
   const numberRect = await number.boundingBox();
@@ -486,7 +493,7 @@ try {
   assert.ok(numberRect.y + numberRect.height <= metaRect.y);
   assert.ok(restRect.x >= numberRect.x + numberRect.width && restRect.y < numberRect.y);
   assert.equal(await todayPage.page.locator(".today-list h2").count(), 0);
-  assert.match(await todayPage.page.locator('.rail a[href="/today"]').innerText(), /18/);
+  assert.match(await todayPage.page.locator('.rail a[href="/today"]').innerText(), /11\s*项/);
   assert.equal(await todayPage.page.getByText("即将开始", { exact: true }).count(), 0);
   await assertFits(todayPage.page);
   await screenshot(todayPage.page, "today-no-reminder");
@@ -498,6 +505,10 @@ try {
   await screenshot(todayPage.page, "today-with-reminder");
   await todayPage.page.getByRole("button", { name: "下一页", exact: true }).click();
   assert.match(await todayPage.page.locator(".page-ind").innerText(), /2\/2/);
+  assert.equal(await taskRows.count(), 1);
+  assert.equal((await first.boundingBox()).height, 110);
+  assert.equal((await first.boundingBox()).y, list.y);
+  assert.deepEqual(await pager.boundingBox(), pagerBounds);
   await assertFits(todayPage.page);
   await todayPage.page.getByRole("button", { name: "上一页", exact: true }).click();
   await todayPage.page.route("**/api/today/tasks/task-2/done", (route) =>
@@ -587,6 +598,27 @@ try {
   assert.deepEqual(todayPage.errors, []);
   await todayPage.context.close();
 
+  for (const count of [0, 9, 10]) {
+    const fixture = structuredClone(tasks);
+    fixture.today.rows = fixture.today.rows.slice(0, count);
+    fixture.today.count = count;
+    const view = await openFixture(fixture, { tab: "today" });
+    const rows = view.page.locator(".today-list tbody tr");
+    assert.equal(await rows.count(), Math.max(count, 1));
+    assert.equal((await rows.first().boundingBox()).y, list.y);
+    assert.equal(await view.page.getByRole("button", { name: "下一页", exact: true }).count(), 0);
+    if (count < 10) {
+      assert.equal((await rows.first().boundingBox()).height, 110);
+      if (count === 0) assert.equal(await rows.first().innerText(), "暂无待办");
+    } else {
+      const lastRow = await rows.last().boundingBox();
+      assert.ok(Math.abs(lastRow.y + lastRow.height - list.y - list.height) <= 1);
+    }
+    await assertFits(view.page);
+    assert.deepEqual(view.errors, []);
+    await view.context.close();
+  }
+
   const absence = structuredClone(tasks);
   absence.tracker.current = null;
   absence.focus = {
@@ -596,12 +628,24 @@ try {
       endedAt: now,
       status: "pending",
       taskTitle: "离开前的任务",
+      canCredit: true,
     },
   };
   const returnPage = await openFixture(absence, { tab: "today" });
   const review = returnPage.page.locator(".focus-review");
-  await review.getByText("刚才这段时间在做什么？").waitFor();
+  await review.getByRole("heading", { name: "锁屏时段", exact: true }).waitFor();
   assert.match(await review.innerText(), /18\s*分钟[^\n]*离开前的任务/);
+  assert.equal(await review.locator("p").count(), 1);
+  assert.equal(await review.getByRole("button").count(), 2);
+  const credit = review.getByRole("button", { name: "记到原任务", exact: true });
+  const ignore = review.getByRole("button", { name: "忽略", exact: true });
+  assert.equal(await credit.isEnabled(), true);
+  assert.equal(await ignore.isEnabled(), true);
+  const creditBounds = await credit.boundingBox();
+  const ignoreBounds = await ignore.boundingBox();
+  assert.equal(creditBounds.y, ignoreBounds.y);
+  assert.ok(creditBounds.x + creditBounds.width < ignoreBounds.x);
+  assert.ok(creditBounds.height >= 48 && ignoreBounds.height >= 48);
   assert.match(
     await returnPage.page.locator(".today-preview-focus").innerText(),
     /18\s*分钟\s*待确认/,
@@ -613,26 +657,39 @@ try {
   assert.equal((await returnPage.page.locator(".focus-card").boundingBox()).height, 500);
   await assertFits(returnPage.page);
   await screenshot(returnPage.page, "today-lock-review");
-  returnPage.send({
-    type: "update",
-    topic: "today:focus",
-    now,
-    data: {
-      ...absence.focus,
-      phase: "uncertain",
-      review: { ...absence.focus.review, status: "check-sp" },
-    },
-  });
-  await review.getByText("请核对锁屏时段的计时").waitFor();
+  const decisions = [];
   await returnPage.page.route("**/api/today/review", async (route) => {
-    assert.equal(route.request().method(), "POST");
-    assert.equal(route.request().headers()["x-panel-write"], "1");
-    assert.deepEqual(route.request().postDataJSON(), { startedAt: absence.focus.review.startedAt });
-    returnPage.send({ type: "update", topic: "today:focus", now, data: state.focus });
-    await route.fulfill({ json: { result: "ok" } });
+    const req = route.request();
+    assert.equal(req.method(), "POST");
+    assert.equal(req.headers()["x-panel-write"], "1");
+    const body = req.postDataJSON();
+    assert.deepEqual(Object.keys(body).sort(), ["decision", "startedAt"]);
+    assert.equal(body.startedAt, absence.focus.review.startedAt);
+    decisions.push(body.decision);
+    if (body.decision === "credit") {
+      returnPage.send({
+        type: "update",
+        topic: "today:focus",
+        now,
+        data: {
+          ...absence.focus,
+          review: { ...absence.focus.review, status: "check-sp", canCredit: false },
+        },
+      });
+      await route.fulfill({ status: 409, json: { result: "credit-conflict" } });
+    } else {
+      returnPage.send({ type: "update", topic: "today:focus", now, data: state.focus });
+      await route.fulfill({ json: { result: "ok" } });
+    }
   });
-  await review.getByRole("button", { name: "已处理" }).click();
+  await credit.click();
+  await review.getByRole("heading", { name: "计时待核对", exact: true }).waitFor();
+  await returnPage.page.getByText("无法补记，请核对 SP", { exact: true }).waitFor();
+  assert.equal(await credit.isDisabled(), true);
+  assert.equal(await ignore.isEnabled(), true);
+  await ignore.click();
   await review.waitFor({ state: "detached" });
+  assert.deepEqual(decisions, ["credit", "ignore"]);
   assert.deepEqual(returnPage.errors, []);
   await returnPage.context.close();
 

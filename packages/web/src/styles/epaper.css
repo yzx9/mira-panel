@@ -1,5 +1,5 @@
-/* Ink on white paper, except the disabled refresh control. No shadows,
-   gradients or motion. Serve this stylesheet even when JavaScript is off. */
+/* Ink on white paper, with gray for secondary text and disabled states.
+   No shadows, gradients or motion. Serve even when JavaScript is off. */
 
 * {
   box-sizing: border-box;
@@ -558,29 +558,6 @@ button:enabled:active {
   color: #fff;
 }
 
-/* An unavailable page arrow leaves an empty slot so the pager stays put. */
-.pager {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  align-items: center;
-  gap: 14px;
-}
-.pager button,
-.pager .pad {
-  width: 84px;
-  height: 84px;
-}
-.pager button {
-  padding: 0;
-  font-size: 44px;
-  line-height: 1;
-}
-.pager .page-ind {
-  font-size: 30px;
-  font-weight: 900;
-}
-
 /* ------------------------------------------------------ clock page */
 /* One wide card: the minute hand is the page, the date sits under it in
    small print ("2026年10月15日 星期四"). */
@@ -616,8 +593,8 @@ button:enabled:active {
 /* --------------------------------------------------------- pin pad */
 /* Full-canvas overlay above the (locked) clock page. Paper-white backdrop,
    not a dim: e-paper has no honest translucency, so cover. Keys reuse the
-   global button language at touch scale; the submit key follows the pager
-   rule: reserve the slot until all digits have been entered. */
+   global button language at touch scale. Reserve the submit slot until all
+   digits have been entered. */
 .pinpad {
   position: fixed;
   inset: 0;
@@ -718,15 +695,24 @@ main.today-main {
   display: flex;
   gap: 20px;
 }
-.focus-review-actions button {
-  min-height: 56px;
-  padding: 8px 20px;
-  font-size: 30px;
+.focus-card button,
+.today-list button {
+  min-height: 44px;
+  padding: 0;
+  border-width: 2px;
+  border-radius: 6px;
+  font-size: 22px;
+  line-height: 1.2;
+  letter-spacing: 0;
 }
-.focus-review-actions button:disabled {
-  border-style: dashed;
-  background: #fff;
-  color: #000;
+.focus-card button {
+  padding: 6px 14px;
+  white-space: nowrap;
+}
+.focus-card button:disabled,
+.today-list button:disabled {
+  border-color: #aaa;
+  color: #777;
   cursor: default;
 }
 .focus-number {
@@ -759,10 +745,6 @@ main.today-main {
   position: absolute;
   top: 30px;
   right: var(--card-inset);
-  min-height: 56px;
-  padding: 8px 20px;
-  font-size: 30px;
-  white-space: nowrap;
 }
 .focus-reminder {
   display: grid;
@@ -778,27 +760,15 @@ main.today-main {
   gap: 16px;
   white-space: nowrap;
 }
-.focus-reminder button {
-  min-height: 56px;
-  padding: 8px 20px;
-  font-size: 30px;
-  line-height: 1.2;
-}
-.focus-reminder button:disabled {
-  border-style: dashed;
-  background: #fff;
-  color: #000;
-  cursor: default;
-}
 .focus-reminder b {
   margin-right: 16px;
 }
 .today-list {
   padding-block: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 86px;
+  grid-template-columns: minmax(0, 1fr) 64px;
   grid-template-rows: minmax(0, 1fr);
-  column-gap: 20px;
+  column-gap: 36px;
 }
 .today-list table {
   table-layout: fixed;
@@ -808,7 +778,7 @@ main.today-main {
 .today-list table.today-page-full {
   height: 100%;
 }
-/* Keep at least 110px per row and separate the 48px touch targets. */
+/* Keep ten 110px rows on a full page, with air between the controls. */
 .today-list table.rows td {
   height: 110px;
   box-sizing: border-box;
@@ -836,11 +806,9 @@ main.today-main {
   width: 112px;
   text-align: right;
 }
-.today-list td button {
-  border-radius: 6px;
-  min-width: 48px;
-  min-height: 48px;
-  padding: 0;
+.today-list td button,
+.today-pagination button {
+  width: 44px;
 }
 .today-title {
   min-width: 0;
@@ -851,8 +819,10 @@ main.today-main {
   display: block;
 }
 .today-title .today-task-meta {
-  margin-top: 4px;
+  margin-top: 8px;
+  color: #666;
   font-size: 24px;
+  word-spacing: 0.18em;
 }
 .today-title.today-child {
   padding-left: 36px;
@@ -863,20 +833,23 @@ main.today-main {
   white-space: nowrap;
   font-size: 24px;
 }
-.today-list .pager {
+.today-controls {
   align-self: center;
-  justify-self: center;
+  display: grid;
+  gap: 24px;
 }
-.today-view-switch {
+.today-view-switch,
+.today-pagination {
   display: grid;
   gap: 8px;
 }
-.today-view-switch button {
-  height: 60px;
-  border-width: 2px;
-  border-radius: 6px;
-  font-size: 26px;
-  letter-spacing: 0;
+.today-pagination {
+  justify-items: center;
+}
+.today-pagination .page-ind {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.2;
 }
 .today-view-switch button[aria-pressed="true"] {
   background: #000;

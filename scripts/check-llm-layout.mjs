@@ -547,7 +547,8 @@ try {
   assert.equal(await taskMeta.innerText(), "+面板 #验收 @10-31");
   const taskTitleBox = await taskTitle.boundingBox();
   const taskMetaBox = await taskMeta.boundingBox();
-  assert.ok(taskMetaBox.y >= taskTitleBox.y + taskTitleBox.height);
+  assert.ok(taskMetaBox.y - (taskTitleBox.y + taskTitleBox.height) >= 8);
+  assert.equal(await taskMeta.evaluate((el) => getComputedStyle(el).color), "rgb(102, 102, 102)");
   assert.equal(await taskRows.nth(5).locator(".today-when").innerText(), "18:11");
   assert.equal(await taskRows.nth(5).locator(".today-effort").innerText(), "1h30m/—");
   const heights = await taskRows.evaluateAll((rows) =>
@@ -561,9 +562,21 @@ try {
   assert.equal(before.y, list.y);
   assert.equal(before.x, list.x + 24);
   assert.ok(Math.abs(list.y + list.height - last.y - last.height) <= 1);
-  const pager = todayPage.page.locator(".today-list .pager");
+  const controls = todayPage.page.locator(".today-controls");
+  const controlBounds = await controls.boundingBox();
+  const tabBounds = await controls.getByRole("group", { name: "清单类别" }).boundingBox();
+  const pager = controls.getByRole("navigation", { name: "翻页" });
   const pagerBounds = await pager.boundingBox();
-  assert.ok((await first.getByRole("button").first().boundingBox()).height >= 48);
+  const previousPage = pager.getByRole("button", { name: "上一页", exact: true });
+  const nextPageButton = pager.getByRole("button", { name: "下一页", exact: true });
+  assert.equal(controlBounds.width, 64);
+  assert.ok(controlBounds.x - (before.x + before.width) >= 36);
+  assert.ok(pagerBounds.y - (tabBounds.y + tabBounds.height) >= 24);
+  assert.equal(await previousPage.isVisible(), true);
+  assert.equal(await previousPage.isDisabled(), true);
+  assert.equal(await nextPageButton.isEnabled(), true);
+  assert.equal((await previousPage.boundingBox()).height, 44);
+  assert.equal((await first.getByRole("button").first().boundingBox()).height, 44);
   const heroBounds = await hero.boundingBox();
   assert.equal(heroBounds.height, 500);
   assert.equal(list.y - (heroBounds.y + heroBounds.height), 12);
@@ -575,6 +588,7 @@ try {
   assert.equal(await number.evaluate((el) => getComputedStyle(el).fontSize), "260px");
   assert.ok(numberRect.y + numberRect.height <= metaRect.y);
   assert.ok(restRect.x >= numberRect.x + numberRect.width && restRect.y < numberRect.y);
+  assert.equal(restRect.height, 44);
   assert.equal(await todayPage.page.locator(".today-list h2").count(), 0);
   assert.match(await todayPage.page.locator('.rail a[href="/today"]').innerText(), /11\s*项/);
   assert.equal(await todayPage.page.getByText("即将开始", { exact: true }).count(), 0);
@@ -593,8 +607,11 @@ try {
   assert.equal((await first.boundingBox()).height, 110);
   assert.equal((await first.boundingBox()).y, list.y);
   assert.deepEqual(await pager.boundingBox(), pagerBounds);
+  assert.equal(await nextPageButton.isVisible(), true);
+  assert.equal(await nextPageButton.isDisabled(), true);
+  assert.equal(await previousPage.isEnabled(), true);
   await assertFits(todayPage.page);
-  await todayPage.page.getByRole("button", { name: "上一页", exact: true }).click();
+  await previousPage.click();
   await todayPage.page.route("**/api/today/tasks/task-2/done", (route) =>
     route.fulfill({ status: 502, json: { result: "unavailable" } }),
   );
@@ -690,7 +707,11 @@ try {
     const rows = view.page.locator(".today-list tbody tr");
     assert.equal(await rows.count(), Math.max(count, 1));
     assert.equal((await rows.first().boundingBox()).y, list.y);
-    assert.equal(await view.page.getByRole("button", { name: "下一页", exact: true }).count(), 0);
+    for (const name of ["上一页", "下一页"]) {
+      const arrow = view.page.getByRole("button", { name, exact: true });
+      assert.equal(await arrow.isVisible(), true);
+      assert.equal(await arrow.isDisabled(), true);
+    }
     if (count < 10) {
       assert.equal((await rows.first().boundingBox()).height, 110);
       if (count === 0) assert.equal(await rows.first().innerText(), "暂无待办");
@@ -873,7 +894,8 @@ try {
   const ignoreBounds = await ignore.boundingBox();
   assert.equal(creditBounds.y, ignoreBounds.y);
   assert.ok(creditBounds.x + creditBounds.width < ignoreBounds.x);
-  assert.ok(creditBounds.height >= 48 && ignoreBounds.height >= 48);
+  assert.equal(creditBounds.height, 44);
+  assert.equal(ignoreBounds.height, 44);
   assert.match(
     await returnPage.page.locator(".today-preview-focus").innerText(),
     /18\s*分钟\s*待确认/,

@@ -188,16 +188,20 @@ function updateSchedule(kind: "snooze" | "clear-time"): void {
         </tr>
       </tbody>
     </table>
-    <nav class="pager" aria-label="清单与翻页">
-      <button v-if="currentPage > 1" aria-label="上一页" @click="turn(-1)">▲</button>
-      <span v-else class="pad" aria-hidden="true"></span>
-      <div class="today-view-switch" role="group" aria-label="今日清单">
+    <aside class="today-controls" aria-label="今日清单导航">
+      <div class="today-view-switch" role="group" aria-label="清单类别">
         <button type="button" :aria-pressed="view === 'main'" @click="view = 'main'">待办</button>
         <button type="button" :aria-pressed="view === 'later'" @click="view = 'later'">稍后</button>
       </div>
-      <span class="page-ind">{{ currentPage }}/{{ total }}</span>
-      <button v-if="currentPage < total" aria-label="下一页" @click="turn(1)">▼</button>
-      <span v-else class="pad" aria-hidden="true"></span>
-    </nav>
+      <nav class="today-pagination" aria-label="翻页">
+        <button type="button" aria-label="上一页" :disabled="currentPage <= 1" @click="turn(-1)">
+          ▲
+        </button>
+        <span class="page-ind">{{ currentPage }}/{{ total }}</span>
+        <button type="button" aria-label="下一页" :disabled="currentPage >= total" @click="turn(1)">
+          ▼
+        </button>
+      </nav>
+    </aside>
   </section>
 </template>

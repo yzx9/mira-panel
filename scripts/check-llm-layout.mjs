@@ -673,10 +673,9 @@ try {
   assert.match(await metric("remaining").locator("dd").innerText(), /^\s*11\s*\/\s*14\s*项\s*$/);
   const remainingTerm = metric("remaining").locator("dt");
   assert.match(await remainingTerm.ariaSnapshot(), /剩余/);
-  assert.equal(
-    await remainingTerm.locator(".sr-only").evaluate((el) => getComputedStyle(el).clipPath),
-    "inset(50%)",
-  );
+  const label = remainingTerm.getByText("剩余", { exact: true });
+  assert.ok(await label.isVisible());
+  assert.ok((await label.boundingBox()).width > 24);
   assert.match(await metricCopy(metric("logged")), /已记/);
   assert.match(await metric("logged").innerText(), /2h15m/);
   assert.match(await metricCopy(metric("estimate")), /预计剩余/);

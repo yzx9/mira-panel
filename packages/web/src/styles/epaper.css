@@ -818,14 +818,6 @@ main.today-main {
 .today-summary dd span {
   font-size: 22px;
 }
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
 .today-summary-stale {
   font-size: 22px;
 }

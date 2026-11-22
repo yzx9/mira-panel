@@ -359,7 +359,14 @@ test("completion refuses a stale Today row that was already finished upstream", 
 });
 
 test("undo rechecks authorization after preflight and verifies the actual active-task readback", async () => {
-  for (const scenario of ["expired", "missing", "unchanged", "unavailable"]) {
+  for (const scenario of [
+    "expired",
+    "missing",
+    "unchanged",
+    "unavailable",
+    "wrong-ack",
+    "archived",
+  ]) {
     let calls = 0,
       writes = 0;
     const done = { id: "leaf", isDone: true, doneOn: 42 };
@@ -368,14 +375,18 @@ test("undo rechecks authorization after preflight and verifies the actual active
       if (method === "PATCH") {
         writes++;
         assert.deepEqual(JSON.parse(body!), { isDone: false });
+        if (scenario === "wrong-ack") return Response.json({ ok: true, data: { id: "other" } });
+        if (scenario === "archived") return new Response(null, { status: 404 });
         return Response.json({ ok: true });
       }
+      if (calls === 3 && scenario === "wrong-ack")
+        return Response.json({ ok: true, data: { ...done, isDone: false } });
       if (calls === 3 && scenario === "unavailable") return new Response(null, { status: 503 });
       return Response.json({ ok: true, data: calls === 3 && scenario === "missing" ? null : done });
     });
     const pending = api.undoDone("leaf", 42, () => scenario !== "expired" || !calls);
     if (scenario === "expired") await assert.rejects(pending, DispatchCancelled);
-    else assert.equal(await pending, "unverified");
+    else assert.equal(await pending, scenario === "archived" ? "conflict" : "unverified");
     assert.equal(writes, scenario === "expired" ? 0 : 1);
   }
 });

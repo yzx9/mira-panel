@@ -491,7 +491,8 @@ export function createTaskApi(secret = panelSecret, request: Transport = directR
         if (marker(await readActive(path, mayDispatch), id) !== doneOn) return "conflict";
         ack = taskRecord(await call(path, "PATCH", { isDone: false }, mayDispatch, true));
       } catch (error) {
-        if (error instanceof TaskApiError && (error.status === 404 || error.status === 409)) return "conflict";
+        if (error instanceof TaskApiError && (error.status === 404 || error.status === 409))
+          return "conflict";
         throw error;
       }
       // Expiry gates dispatch, not readback of an already-dispatched write.

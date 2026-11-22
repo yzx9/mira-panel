@@ -224,21 +224,22 @@ export function createFocus(deps: FocusDeps) {
       const receipt = receipts.get(id);
       if (!receipt || receipt.token !== action.undoToken) return "undo-conflict";
       receipts.delete(id); // Consume before any await; ambiguous writes must never be replayed.
+      let restored: Awaited<ReturnType<TaskApi["undoDone"]>>;
       try {
-        const restored = await deps.api.undoDone(
+        restored = await deps.api.undoDone(
           id,
           receipt.doneOn,
           () => unlocked() && now() < receipt.expiresAt,
         );
-        if (restored === "conflict") return "undo-conflict";
-        const listed = await deps.refreshList(id, true);
-        return restored === "restored" && listed ? "ok" : "refresh-failed";
       } catch (err) {
         if (err instanceof DispatchCancelled) return unlocked() ? "undo-conflict" : "locked";
         if (err instanceof TaskApiError && !err.uncertain) return "unavailable";
         await deps.refreshList(id, true);
         return "uncertain";
       }
+      if (restored === "conflict") return "undo-conflict";
+      const listed = await deps.refreshList(id, true);
+      return restored === "restored" && listed ? "ok" : "refresh-failed";
     }
     if (!(await deps.canSelect(id))) return "unavailable";
     if (!unlocked()) return "locked";

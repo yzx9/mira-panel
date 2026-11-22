@@ -217,6 +217,18 @@ test("expiry and lock generations reject receipts before and during undo preflig
   }
 });
 
+test("a lock cycle after an accepted completion cannot issue a new-generation receipt", async () => {
+  const f = fixture(undefined, undefined, {
+    async done() {
+      f.lock();
+      f.unlock();
+      await f.focus.returned();
+      return 42;
+    },
+  });
+  assert.equal(await f.focus.execute({ kind: "done", id: "task" }), "ok");
+});
+
 test("unverified restorations and ambiguous writes are not acknowledged or replayed", async () => {
   for (const failure of ["task", "list", "timeout"]) {
     const f = fixture(undefined, undefined, {

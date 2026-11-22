@@ -587,8 +587,8 @@ try {
     assert.equal(bounds.x, arrowBounds.x);
   }
   assert.ok(laterTabBounds.y > mainTabBounds.y + mainTabBounds.height);
-  assert.equal(mainTabBounds.height, 60);
-  assert.equal(laterTabBounds.height, 60);
+  assert.equal(mainTabBounds.height, 72);
+  assert.equal(laterTabBounds.height, 72);
   const labelStyles = await tabs.locator("button span").evaluateAll((labels) =>
     labels.map((label) => {
       const style = getComputedStyle(label);

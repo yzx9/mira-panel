@@ -852,7 +852,7 @@ main.today-main {
 .today-view-switch button {
   display: grid;
   place-items: center;
-  min-height: 60px;
+  padding-block: 10px;
   font-size: 24px;
 }
 .today-view-switch button span {

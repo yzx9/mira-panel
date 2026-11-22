@@ -741,10 +741,13 @@ main.today-main {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.focus-rest {
+.focus-card .focus-rest {
   position: absolute;
   top: 30px;
   right: var(--card-inset);
+  min-height: 56px;
+  padding: 8px 20px;
+  font-size: 30px;
 }
 .focus-reminder {
   display: grid;
@@ -807,6 +810,7 @@ main.today-main {
   text-align: right;
 }
 .today-list td button,
+.today-view-switch button,
 .today-pagination button {
   width: 44px;
 }
@@ -841,10 +845,12 @@ main.today-main {
 .today-view-switch,
 .today-pagination {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
   gap: 8px;
 }
-.today-pagination {
-  justify-items: center;
+.today-view-switch button {
+  font-size: 18px;
 }
 .today-pagination .page-ind {
   font-size: 22px;

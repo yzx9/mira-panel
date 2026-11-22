@@ -564,7 +564,8 @@ try {
   assert.ok(Math.abs(list.y + list.height - last.y - last.height) <= 1);
   const controls = todayPage.page.locator(".today-controls");
   const controlBounds = await controls.boundingBox();
-  const tabBounds = await controls.getByRole("group", { name: "清单类别" }).boundingBox();
+  const tabs = controls.getByRole("group", { name: "清单类别" });
+  const tabBounds = await tabs.boundingBox();
   const pager = controls.getByRole("navigation", { name: "翻页" });
   const pagerBounds = await pager.boundingBox();
   const previousPage = pager.getByRole("button", { name: "上一页", exact: true });
@@ -575,7 +576,17 @@ try {
   assert.equal(await previousPage.isVisible(), true);
   assert.equal(await previousPage.isDisabled(), true);
   assert.equal(await nextPageButton.isEnabled(), true);
-  assert.equal((await previousPage.boundingBox()).height, 44);
+  const arrowBounds = await previousPage.boundingBox();
+  const mainTabBounds = await tabs.getByRole("button", { name: "待办", exact: true }).boundingBox();
+  const laterTabBounds = await tabs
+    .getByRole("button", { name: "稍后", exact: true })
+    .boundingBox();
+  assert.equal(arrowBounds.height, 44);
+  for (const bounds of [mainTabBounds, laterTabBounds, await nextPageButton.boundingBox()]) {
+    assert.equal(bounds.width, arrowBounds.width);
+    assert.equal(bounds.x, arrowBounds.x);
+  }
+  assert.ok(laterTabBounds.y > mainTabBounds.y + mainTabBounds.height);
   assert.equal((await first.getByRole("button").first().boundingBox()).height, 44);
   const heroBounds = await hero.boundingBox();
   assert.equal(heroBounds.height, 500);
@@ -588,7 +599,7 @@ try {
   assert.equal(await number.evaluate((el) => getComputedStyle(el).fontSize), "260px");
   assert.ok(numberRect.y + numberRect.height <= metaRect.y);
   assert.ok(restRect.x >= numberRect.x + numberRect.width && restRect.y < numberRect.y);
-  assert.equal(restRect.height, 44);
+  assert.equal(restRect.height, 56);
   assert.equal(await todayPage.page.locator(".today-list h2").count(), 0);
   assert.match(await todayPage.page.locator('.rail a[href="/today"]').innerText(), /11\s*项/);
   assert.equal(await todayPage.page.getByText("即将开始", { exact: true }).count(), 0);

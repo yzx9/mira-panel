@@ -32,7 +32,7 @@ const metrics = computed(() => todaySummaryReadout(props.today, props.history, p
             <path d="M6 3h12M6 21h12M7 3v4l5 5-5 5v4m10-18v4l-5 5 5 5v4" />
           </template>
         </svg>
-        {{ metric.label }}
+        <span :class="{ 'sr-only': metric.id === 'remaining' }">{{ metric.label }}</span>
         <span v-if="metric.stale" class="today-summary-stale" aria-label="数据陈旧" title="数据陈旧"
           >⚠</span
         >

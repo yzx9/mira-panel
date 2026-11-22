@@ -286,6 +286,16 @@ async function assertTodayFooter(page) {
     (i < 2 ? tabs : pager).getByRole("button", { name, exact: true }),
   );
   assert.equal(await controls.getByRole("button").count(), buttons.length);
+  const centers = await summary.locator("dt svg, dd b, dd span").evaluateAll((els) =>
+    els.map((el) => {
+      const { y, height } = el.getBoundingClientRect();
+      return y + height / 2;
+    }),
+  );
+  assert.ok(
+    Math.max(...centers) - Math.min(...centers) <= 1,
+    "footer icons, values and units share a centerline",
+  );
   assert.equal(await card.locator(".page-ind:visible").count(), 0);
   const [list, table, bar, summaryBox, controlBox] = await Promise.all(
     [card, card.locator("table"), footer, summary, controls].map((el) => el.boundingBox()),
@@ -320,6 +330,14 @@ async function assertPager(controls, previousDisabled, nextDisabled) {
     const button = controls.getByRole("button", { name, exact: true });
     assert.ok(await button.isVisible());
     assert.equal(await button.isDisabled(), disabled);
+    assert.equal(
+      await button.evaluate((el) => getComputedStyle(el).borderTopStyle),
+      disabled ? "dashed" : "solid",
+    );
+    assert.equal(
+      await button.locator("svg").evaluate((el) => getComputedStyle(el).fill === "none"),
+      disabled,
+    );
   }
 }
 async function screenshot(page, name) {
@@ -539,6 +557,13 @@ try {
   const disabledRefresh = locked.page.getByRole("button", { name: "刷新数据" });
   assert.ok(await disabledRefresh.isVisible());
   assert.ok(await disabledRefresh.isDisabled());
+  assert.deepEqual(
+    await disabledRefresh.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return [style.borderTopStyle, style.textDecorationLine];
+    }),
+    ["dashed", "line-through"],
+  );
   assert.deepEqual(await disabledRefresh.boundingBox(), refreshBox);
   await disabledRefresh.click({ force: true });
   assert.equal(await locked.page.locator(".rail-notice").textContent(), "");
@@ -645,7 +670,13 @@ try {
   const summary = footer.locator(".today-summary");
   const metric = (id) => summary.locator(`[data-metric="${id}"]`);
   const summaryText = await summary.innerText();
-  assert.match(await metric("remaining").innerText(), /剩余[\s\S]*11\s*\/\s*14\s*项/);
+  assert.match(await metric("remaining").locator("dd").innerText(), /^\s*11\s*\/\s*14\s*项\s*$/);
+  const remainingTerm = metric("remaining").locator("dt");
+  assert.match(await remainingTerm.ariaSnapshot(), /剩余/);
+  assert.equal(
+    await remainingTerm.locator(".sr-only").evaluate((el) => getComputedStyle(el).clipPath),
+    "inset(50%)",
+  );
   assert.match(await metricCopy(metric("logged")), /已记/);
   assert.match(await metric("logged").innerText(), /2h15m/);
   assert.match(await metricCopy(metric("estimate")), /预计剩余/);
@@ -716,6 +747,7 @@ try {
   assert.deepEqual(await pager.boundingBox(), pagerBounds);
   await assertPager(controls, false, true);
   await assertFits(todayPage.page);
+  await screenshot(todayPage.page, "today-last-page");
   await previousPage.click();
   await todayPage.page.route("**/api/today/tasks/task-2/done", (route) =>
     route.fulfill({ status: 502, json: { result: "unavailable" } }),

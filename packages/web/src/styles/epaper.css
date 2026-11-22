@@ -89,6 +89,8 @@ html.hide-cursor * {
 .rail-refresh:disabled {
   color: #666;
   border-color: currentColor;
+  border-style: dashed;
+  text-decoration: line-through;
   cursor: default;
 }
 .rail nav {
@@ -786,10 +788,9 @@ main.today-main {
 .today-summary dt,
 .today-summary dd {
   display: flex;
-  align-items: baseline;
+  align-items: center;
 }
 .today-summary {
-  align-items: center;
   gap: 32px;
   font-size: 24px;
 }
@@ -816,6 +817,14 @@ main.today-main {
 }
 .today-summary dd span {
   font-size: 22px;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .today-summary-stale {
   font-size: 22px;
@@ -900,6 +909,23 @@ main.today-main {
 .today-view-switch button {
   padding-inline: 14px;
   font-size: 24px;
+}
+.today-pagination button:disabled {
+  border: 2px dashed currentColor;
+  color: #000;
+}
+.today-pagination svg {
+  display: block;
+  margin: auto;
+  width: 22px;
+  height: 22px;
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+.today-pagination button:disabled svg {
+  fill: none;
 }
 .today-view-switch button[aria-pressed="true"] {
   background: #000;

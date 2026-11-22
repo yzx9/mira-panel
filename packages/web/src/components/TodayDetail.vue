@@ -202,7 +202,9 @@ function updateSchedule(kind: "snooze" | "clear-time"): void {
         </div>
         <nav class="today-pagination" aria-label="翻页">
           <button type="button" aria-label="上一页" :disabled="currentPage <= 1" @click="turn(-1)">
-            ◀
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M18 4 5 12l13 8z" />
+            </svg>
           </button>
           <button
             type="button"
@@ -210,7 +212,9 @@ function updateSchedule(kind: "snooze" | "clear-time"): void {
             :disabled="currentPage >= total"
             @click="turn(1)"
           >
-            ▶
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="m6 4 13 8-13 8z" />
+            </svg>
           </button>
         </nav>
       </div>

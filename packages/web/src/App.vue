@@ -120,10 +120,10 @@ async function onPinSubmit(pin: string): Promise<void> {
 
 const taskPending = ref(false);
 
-async function onTaskAction(kind: "done" | "start" | "pause", id?: string): Promise<void> {
+async function onTaskAction(kind: "done" | "start" | "pause", id?: string): Promise<boolean> {
   const path =
     kind === "pause" ? "/api/today/pause" : `/api/today/tasks/${encodeURIComponent(id!)}/${kind}`;
-  await postTaskAction(path);
+  return postTaskAction(path);
 }
 
 type ReviewRequest = { startedAt: number; decision: "credit" | "ignore" };
@@ -141,8 +141,11 @@ async function onSchedule(
   await postTaskAction(`/api/today/tasks/${encodeURIComponent(id)}/${kind}`, { scheduledAt });
 }
 
-async function postTaskAction(path: string, body?: ReviewRequest | ScheduleRequest): Promise<void> {
-  if (locked.value || taskPending.value || connectionNotice.value) return;
+async function postTaskAction(
+  path: string,
+  body?: ReviewRequest | ScheduleRequest,
+): Promise<boolean> {
+  if (locked.value || taskPending.value || connectionNotice.value) return false;
   taskPending.value = true;
   taskNotice.value = null;
   const review = body && "decision" in body ? body : undefined;
@@ -156,7 +159,7 @@ async function postTaskAction(path: string, body?: ReviewRequest | ScheduleReque
       body: body && JSON.stringify(body),
     });
     const result = (await res.json().catch(() => null))?.result;
-    if (result === "ok") return;
+    if (res.ok && result === "ok") return true;
     if (res.status === 403) taskNotice.value = "面板已锁定";
     else if (result === "credit-conflict") taskNotice.value = "无法补记，请核对 SP";
     else if (result === "schedule-conflict") taskNotice.value = "计划时间已更改，请核对 SP";
@@ -176,6 +179,7 @@ async function postTaskAction(path: string, body?: ReviewRequest | ScheduleReque
   } finally {
     taskPending.value = false;
   }
+  return false;
 }
 </script>
 
@@ -223,7 +227,7 @@ async function postTaskAction(path: string, body?: ReviewRequest | ScheduleReque
       :focus="state.focus"
       :now="Math.max(clockNow, state.now)"
       :blocked="locked || taskPending || connectionNotice !== null"
-      @action="onTaskAction"
+      :task-action="onTaskAction"
       @review="onReview"
       @schedule="onSchedule"
     />

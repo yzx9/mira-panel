@@ -1,5 +1,5 @@
 <script setup vapor lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onScopeDispose, ref, shallowReactive, watch } from "vue";
 import {
   TODAY_PAGE_ROWS,
   fmtMonthDay,
@@ -11,6 +11,7 @@ import {
   type FocusState,
   type TodayState,
   type TodayStatsState,
+  type TodayTask,
   type TrackerState,
 } from "@mira-panel/shared";
 import TodaySummary from "./TodaySummary.vue";
@@ -22,15 +23,47 @@ const props = defineProps<{
   focus: FocusState;
   now: number;
   blocked: boolean;
+  taskAction: (kind: "done" | "start" | "pause", id?: string) => Promise<boolean>;
 }>();
 const emit = defineEmits<{
-  action: [kind: "done" | "start" | "pause", id?: string];
   review: [startedAt: number, decision: "credit" | "ignore"];
   schedule: [kind: "snooze" | "clear-time", id: string, scheduledAt: number];
 }>();
 const rows = computed(() => props.today.rows ?? []);
-const lists = computed(() => todayLists(rows.value, props.tracker.current, props.now));
-const view = ref<"main" | "later">("main");
+type ListView = "main" | "later";
+const view = ref<ListView>("main");
+const COMPLETION_GRACE_MS = 15_000;
+type HeldRow = { task: TodayTask; view: ListView; index: number; timer?: number };
+const held = shallowReactive(new Map<string, HeldRow>());
+const lists = computed(() => {
+  const live = todayLists(rows.value, props.tracker.current, props.now);
+  for (const item of [...held.values()].sort((a, b) => a.index - b.index)) {
+    const list = live[item.view];
+    const existing = list.findIndex((task) => task.id === item.task.id);
+    if (existing !== -1) list.splice(existing, 1);
+    list.splice(item.index, 0, item.task);
+  }
+  return live;
+});
+
+async function complete(task: TodayTask): Promise<void> {
+  if (props.blocked || !props.today.ok || held.has(task.id)) return;
+  // Pin before the POST: the server may push its refreshed list before it replies.
+  const item = { task, view: view.value, index: lists.value[view.value].indexOf(task) };
+  held.set(task.id, item);
+  const ok = await props.taskAction("done", task.id);
+  if (!held.has(task.id)) return; // unmounted during the write
+  if (ok) {
+    const timer = window.setTimeout(() => held.delete(task.id), COMPLETION_GRACE_MS);
+    held.set(task.id, { ...item, timer });
+  } else {
+    held.delete(task.id);
+  }
+}
+onScopeDispose(() => {
+  for (const item of held.values()) clearTimeout(item.timer);
+  held.clear();
+});
 const pages = ref({ main: 1, later: 1 });
 const totals = computed(() => ({
   main: Math.max(1, Math.ceil(lists.value.main.length / TODAY_PAGE_ROWS)),
@@ -128,7 +161,7 @@ function updateSchedule(kind: "snooze" | "clear-time"): void {
       v-if="restVisible"
       class="focus-rest"
       :disabled="!trackingAvailable"
-      @click="emit('action', 'pause')"
+      @click="taskAction('pause')"
     >
       休息一下
     </button>
@@ -159,10 +192,19 @@ function updateSchedule(kind: "snooze" | "clear-time"): void {
         </tr>
         <tr v-for="task in visible" :key="task.id">
           <td>
+            <span
+              v-if="held.has(task.id)"
+              class="today-completion"
+              role="img"
+              :aria-label="`${held.get(task.id)?.timer !== undefined ? '已完成' : '正在提交'} ${task.title}`"
+            >
+              {{ held.get(task.id)?.timer !== undefined ? "✓" : "…" }}
+            </span>
             <button
+              v-else
               :disabled="blocked || !today.ok"
               :aria-label="`完成 ${task.title}`"
-              @click="emit('action', 'done', task.id)"
+              @click="complete(task)"
             ></button>
           </td>
           <td class="today-title" :class="{ 'today-child': task.depth > 0 }">
@@ -178,15 +220,17 @@ function updateSchedule(kind: "snooze" | "clear-time"): void {
             {{ task.effort }}
           </td>
           <td class="today-control">
-            <button
-              v-if="tracker.current?.id !== task.id"
-              :disabled="!today.ok || !trackingAvailable"
-              :aria-label="`计时 ${task.title}`"
-              @click="emit('action', 'start', task.id)"
-            >
-              ▶
-            </button>
-            <span v-else class="today-tracking">{{ tracker.ok ? "计时中" : "待确认" }}</span>
+            <template v-if="!held.has(task.id)">
+              <button
+                v-if="tracker.current?.id !== task.id"
+                :disabled="!today.ok || !trackingAvailable"
+                :aria-label="`计时 ${task.title}`"
+                @click="taskAction('start', task.id)"
+              >
+                ▶
+              </button>
+              <span v-else class="today-tracking">{{ tracker.ok ? "计时中" : "待确认" }}</span>
+            </template>
           </td>
         </tr>
       </tbody>

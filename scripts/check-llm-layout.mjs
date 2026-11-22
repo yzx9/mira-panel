@@ -753,15 +753,17 @@ try {
   );
   await todayPage.page.getByRole("button", { name: "完成 示例任务 2", exact: true }).click();
   await todayPage.page.getByText("操作失败，请检查 SP", { exact: true }).waitFor();
-  await todayPage.page.route("**/api/today/tasks/task-1/done", (route) => {
+  assert.ok(
+    await todayPage.page.getByRole("button", { name: "完成 示例任务 2", exact: true }).isEnabled(),
+  );
+  await todayPage.page.clock.install({ time: now });
+  const { promise: reply, resolve: confirm } = Promise.withResolvers();
+  await todayPage.page.route("**/api/today/tasks/task-1/done", async (route) => {
     assert.equal(route.request().headers()["x-panel-write"], "1");
-    return route.fulfill({ json: { result: "ok" } });
+    await reply;
+    await route.fulfill({ json: { result: "ok" } });
   });
   await todayPage.page.getByRole("button", { name: "完成 示例任务 1", exact: true }).click();
-  await todayPage.page.waitForFunction(
-    () => document.querySelector(".rail-notice").textContent === "",
-  );
-  assert.equal(await todayPage.page.getByText("已完成", { exact: true }).count(), 0);
   const after = {
     ...tasks.today,
     count: 1,
@@ -771,8 +773,6 @@ try {
   await nextPageButton.click();
   todayPage.send({ type: "update", topic: "today:full", now, data: after });
   await metric("estimate").getByText("10m", { exact: true }).waitFor();
-  assert.equal(await taskRows.count(), 1);
-  assert.match(await first.innerText(), /示例任务 2/);
   await assertPager(controls, true, true);
   todayPage.send({
     type: "update",
@@ -789,8 +789,22 @@ try {
   for (const id of ["remaining", "estimate"])
     assert.doesNotMatch(await metricCopy(metric(id)), /陈旧|过期/);
   await todayPage.page
-    .getByRole("button", { name: "完成 示例任务 1", exact: true })
-    .waitFor({ state: "detached" });
+    .locator('.rail a[href="/today"] .today-preview-count')
+    .getByText(/^1\s*项$/)
+    .waitFor();
+  assert.equal(await taskRows.count(), 2);
+  assert.equal(await first.getByRole("img", { name: "正在提交 示例任务 1" }).innerText(), "…");
+  confirm();
+  const checked = first.getByRole("img", { name: "已完成 示例任务 1" });
+  await checked.waitFor();
+  assert.equal(await first.getByRole("button").count(), 0);
+  await todayPage.page.clock.fastForward(14_000);
+  assert.equal(await checked.innerText(), "✓");
+  await screenshot(todayPage.page, "today-completed-grace");
+  await todayPage.page.clock.fastForward(1_000);
+  await checked.waitFor({ state: "detached" });
+  assert.equal(await taskRows.count(), 1);
+  assert.match(await first.innerText(), /示例任务 2/);
   let pauseWrites = 0;
   const pauseAt = tasks.focus.endsAt + 2 * 60_000;
   const rest = {

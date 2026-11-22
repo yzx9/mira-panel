@@ -193,31 +193,38 @@ test("the first focus read after boot picks up a live SP task without a task wri
   assert.equal(reads, 1);
 });
 
-test("focus is private while locked and only Today receives the review task title", async (t) => {
+test("locked clock receives the live timer but never the review; only unlocked Today gets the title", async (t) => {
   const startedAt = Date.now() - 18 * 60_000;
   const endedAt = Date.now();
   const review = { status: "pending" as const, startedAt, endedAt };
   const taskTitle = "Only on Today";
+  const timer = { phase: "work", startedAt, endsAt: startedAt + 25 * 60_000 };
   const focus = {
-    phase: "idle",
-    startedAt: null,
-    endsAt: null,
+    ...timer,
     review: { ...review, taskTitle, canCredit: true },
   };
   const lock = fakeLock(true);
   const hub = createHub("b1", defs({ fetches: 0 }, { focus: () => focus }, 60_000), lock);
   const clock = fakeConn();
   const today = fakeConn();
+  const lockedState = await stateFor(hub, "clock", "b1", lock.isLocked);
+  assert.deepEqual(lockedState.focus, timer);
   t.after(subscribe(clock, hub, "clock").close);
   t.after(subscribe(today, hub, "today").close);
+  const railUpdates = () => updatesOf(clock).filter((m) => m.topic === "today:focus-rail");
+  assert.deepEqual(
+    railUpdates().map((m) => m.data),
+    [timer],
+  ); // cached subscribe
   await hub.forceRefresh("focus");
-  assert.ok(!updatesOf(clock).some((m) => m.topic === "today:focus-rail"));
+  assert.deepEqual(
+    railUpdates().map((m) => m.data),
+    [timer, timer],
+  ); // live push
   assert.ok(!updatesOf(today).some((m) => m.topic === "today:focus"));
-  const lockedState = await stateFor(hub, "clock", "b1", lock.isLocked);
-  assert.equal(lockedState.focus.review, undefined);
 
   lock.set(false);
-  assert.deepEqual(updatesOf(clock).find((m) => m.topic === "today:focus-rail")?.data, {
+  assert.deepEqual(railUpdates().at(-1)?.data, {
     ...focus,
     review,
   });

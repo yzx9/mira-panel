@@ -66,8 +66,8 @@ export async function stateFor(
     "glm-quota": hub.get("glm-quota"),
     codex: hub.get("codex"), // every tab's rail carries the OpenAI weekly readout
     today: hub.get("today"),
+    focus: hub.get("focus"),
   };
-  if (!isLocked()) reads.focus = hub.get("focus");
   if (tab === "today") reads.tracker = hub.get("tracker");
   if (tab === "glm") {
     reads["glm-usage"] = hub.get("glm-usage");
@@ -91,10 +91,7 @@ export async function stateFor(
         ? payloadFor("today:full", s.today!)
         : { ...payloadFor("today:counts", s.today!), rows: null },
     tracker: payloadFor("today:tracker", s.tracker ?? NEVER),
-    focus: payloadFor(
-      tab === "today" ? "today:focus" : "today:focus-rail",
-      (isLocked() ? null : s.focus) ?? NEVER,
-    ),
+    focus: payloadFor(tab === "today" ? "today:focus" : "today:focus-rail", s.focus!, isLocked()),
     deepseek: payloadFor(
       "deepseek",
       s.deepseek ?? hub.peek("deepseek") ?? NEVER,

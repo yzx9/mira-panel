@@ -93,12 +93,8 @@ const TOPIC_SOURCE: Record<TopicId, SourceName> = {
   tavily: "tavily",
 };
 
-function focusTopic(topic: TopicId): topic is "today:focus" | "today:focus-rail" {
-  return topic === "today:focus" || topic === "today:focus-rail";
-}
-
 function privateTodayTopic(topic: TopicId): boolean {
-  return topic === "today:full" || topic === "today:tracker" || focusTopic(topic);
+  return topic === "today:full" || topic === "today:tracker" || topic === "today:focus";
 }
 
 function sourcesOf(topics: Iterable<TopicId>): Set<SourceName> {
@@ -111,7 +107,7 @@ function sourcesOf(topics: Iterable<TopicId>): Set<SourceName> {
  *  keeps SSR output and update patches display-identical. Field-exact on
  *  purpose: raw-only fields (level, api, the hourly series, dueMs) never
  *  reach a payload. */
-function projectImpl(topic: TopicId, s: AnySourceState): TopicPayloadMap[TopicId] {
+function projectImpl(topic: TopicId, s: AnySourceState, locked: boolean): TopicPayloadMap[TopicId] {
   const health = { ok: s.ok, stale: s.stale, error: s.error, fetchedAt: s.fetchedAt };
   // Bodies can legitimately be null (glm-usage's never-fetched shape); the
   // per-case casts must tolerate that instead of crashing the broadcast.
@@ -175,15 +171,18 @@ function projectImpl(topic: TopicId, s: AnySourceState): TopicPayloadMap[TopicId
         phase,
         startedAt,
         endsAt,
-        ...(review && {
-          review: {
-            startedAt: review.startedAt,
-            endedAt: review.endedAt,
-            status: review.status,
-            ...(topic === "today:focus" && review.taskTitle ? { taskTitle: review.taskTitle } : {}),
-            ...(topic === "today:focus" && review.canCredit ? { canCredit: true } : {}),
-          },
-        }),
+        ...(!locked &&
+          review && {
+            review: {
+              startedAt: review.startedAt,
+              endedAt: review.endedAt,
+              status: review.status,
+              ...(topic === "today:focus" && review.taskTitle
+                ? { taskTitle: review.taskTitle }
+                : {}),
+              ...(topic === "today:focus" && review.canCredit ? { canCredit: true } : {}),
+            },
+          }),
       };
     }
     case "deepseek": {
@@ -198,8 +197,12 @@ function projectImpl(topic: TopicId, s: AnySourceState): TopicPayloadMap[TopicId
 }
 
 /** Typed projection entry for call sites that know their topic. */
-export function payloadFor<T extends TopicId>(topic: T, s: AnySourceState): TopicPayloadMap[T] {
-  return projectImpl(topic, s) as TopicPayloadMap[T];
+export function payloadFor<T extends TopicId>(
+  topic: T,
+  s: AnySourceState,
+  locked = false,
+): TopicPayloadMap[T] {
+  return projectImpl(topic, s, locked) as TopicPayloadMap[T];
 }
 
 export interface Hub {
@@ -283,6 +286,12 @@ export function createHub(
 
   // ------------------------------------------------------------- fetching
 
+  function sendTopic(conn: Conn, topic: TopicId, state: AnySourceState, now: number): void {
+    const locked = lock.isLocked();
+    if (locked && privateTodayTopic(topic)) return;
+    conn.send({ type: "update", topic, now, data: payloadFor(topic, state, locked) });
+  }
+
   /** Push a resolved state to every subscriber of the source — including
    *  error states from a first-ever failure: a source that never succeeded
    *  must flag itself stale on the wire, not stay silent (the panel would
@@ -291,9 +300,7 @@ export function createHub(
     const now = Date.now();
     for (const conn of runs[source].subs) {
       for (const topic of conn.topics) {
-        if (TOPIC_SOURCE[topic] !== source || (lock.isLocked() && privateTodayTopic(topic)))
-          continue;
-        conn.send({ type: "update", topic, now, data: payloadFor(topic, state) });
+        if (TOPIC_SOURCE[topic] === source) sendTopic(conn, topic, state, now);
       }
     }
   }
@@ -445,13 +452,7 @@ export function createHub(
               // first-ever fetch kicked below) deliver the fresh round.
               for (const topic of conn.topics) {
                 const run = runs[TOPIC_SOURCE[topic]];
-                if (run.last && !(lock.isLocked() && privateTodayTopic(topic)))
-                  send({
-                    type: "update",
-                    topic,
-                    now: Date.now(),
-                    data: payloadFor(topic, run.last),
-                  });
+                if (run.last) sendTopic(conn, topic, run.last, Date.now());
               }
               for (const source of sourcesOf(conn.topics)) {
                 const run = runs[source];

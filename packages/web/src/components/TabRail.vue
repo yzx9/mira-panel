@@ -6,7 +6,7 @@ import {
   fmtMonthDay,
   fmtTime,
   fmtWeekday,
-  focusReadout,
+  activeFocusReadout,
   focusReviewMinutes,
 } from "@mira-panel/shared";
 import type { CodexState, FocusState, GlmState, TabId, TodayState } from "@mira-panel/shared";
@@ -42,12 +42,11 @@ const openaiUsed = computed(() => props.codex.secondary?.usedPct ?? null);
 
 const todayCount = computed(() => String(props.today.count ?? "—"));
 const focusPreview = computed(() => {
-  if (props.locked) return null;
   const focus = props.focus;
-  if (focus.review) return { label: "待确认", minutes: focusReviewMinutes(focus.review) };
-  if (focus.phase !== "work" && focus.phase !== "break") return null;
-  const { elapsed, label } = focusReadout(focus, props.clockNow);
-  return { label, minutes: String(elapsed) };
+  if (!props.locked && focus.review)
+    return { label: "待确认", minutes: focusReviewMinutes(focus.review) };
+  const timer = activeFocusReadout(focus, props.clockNow);
+  return timer && { label: timer.label, minutes: String(timer.elapsed) };
 });
 </script>
 

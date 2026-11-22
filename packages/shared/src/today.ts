@@ -36,6 +36,10 @@ export function focusReadout(focus: FocusState, now: number) {
   return { elapsed, target: Math.ceil(targetMs / 60_000), label, advice };
 }
 
+export function activeFocusReadout(focus: FocusState, now: number) {
+  return focus.phase === "work" || focus.phase === "break" ? focusReadout(focus, now) : null;
+}
+
 export function focusReviewMinutes({ startedAt, endedAt }: NonNullable<FocusState["review"]>) {
   if (endedAt === null) return null;
   const elapsed = Math.max(0, endedAt - startedAt);

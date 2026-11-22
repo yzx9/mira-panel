@@ -599,8 +599,18 @@ button:enabled:active {
   font-variant-numeric: tabular-nums;
 }
 .clock-date {
+  position: relative;
   font-size: 46px;
   font-weight: 400;
+}
+/* Keep the time and date stationary as a round starts or ends. */
+.clock-focus {
+  position: absolute;
+  top: calc(100% + 56px);
+  width: 100%;
+  text-align: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 /* --------------------------------------------------------- pin pad */

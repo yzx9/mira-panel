@@ -114,8 +114,9 @@ export function usePanelState(initial: PanelState, tab: TabId, onLocked?: (v: bo
   function updateLock(locked: boolean): void {
     if (locked) {
       const { focus } = state.value;
-      if (focus.phase !== "idle" || focus.review) {
-        state.value = { ...state.value, focus: { phase: "idle", startedAt: null, endsAt: null } };
+      if (focus.review) {
+        const { phase, startedAt, endsAt } = focus;
+        state.value = { ...state.value, focus: { phase, startedAt, endsAt } };
       }
     }
     onLocked?.(locked);

@@ -191,7 +191,11 @@ async function postTaskAction(path: string, review?: ReviewRequest): Promise<voi
     @toggle-lock="onToggleLock"
   />
   <main :class="{ 'llm-main': tab === 'glm', 'today-main': tab === 'today' }" :inert="pinPad">
-    <ClockDetail v-if="tab === 'clock'" :clock-now="clockNow" />
+    <ClockDetail
+      v-if="tab === 'clock'"
+      :clock-now="Math.max(clockNow, state.now)"
+      :focus="state.focus"
+    />
     <GlmDetail
       v-else-if="tab === 'glm'"
       :glm="state.glm"

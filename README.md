@@ -76,7 +76,7 @@ README，出现在电子纸上就是噪声。
 
 - **tab 是普通链接**（`/`、`/today`、`/glm`）：切换 = 一次 SSR 请求，无前端路由、无 vue-router
 - **rail 里的预览刻意极简**：时钟只显示当前时间，LLM 标题下两列并排显示 GLM 5 小时、
-  OpenAI 本周的**已用百分比**，厂商名加粗、窗口名常规字重且同一行；「今天」把未完成数与本轮专注／休息时长并排。有待确认区间时优先显示「待确认」，锁定时只显示数量，不显示番茄状态或任务名。
+  OpenAI 本周的**已用百分比**，厂商名加粗、窗口名常规字重且同一行；「今天」把未完成数与本轮专注／休息时长并排。解锁时，待确认时段优先显示。锁定时仍显示本轮计时，但不显示待确认时段或任务名。时钟页的日期下方也显示本轮已用分钟和目标分钟；没有进行中的专注或休息时不显示。
 - **LLM 页固定一屏，不上下滚动**：不再使用行内折叠。今日 Token、MCP 的明细按钮打开
   白底弹窗（每页 8 行，翻页零请求），支持关闭、Esc、点击空白处关闭，焦点限制在弹窗内、
   关闭后回到原按钮。弹窗位于缩放画布内，不改变底层布局；无 JavaScript 时摘要、重置与
@@ -221,7 +221,7 @@ GET https://api.tavily.com/usage
 - Tavily `/usage` 与其他 Tavily 消费者**共享同 key 的 10 次/10 分钟限频**；若出现 429，把
   `hub.ts` 里 tavily 源的 `intervalMs` 抬高即可（当前 30 分钟，余量很大）。
 - **首屏**：服务端渲染真实数字，**没有 JavaScript 也能读且带样式**。bootstrap 按 tab
-  瘦身：时钟页只嵌 GLM 5 小时池、OpenAI 周窗口和「今天」的左栏概览；锁定时不嵌番茄状态。
+  瘦身：时钟页只嵌 GLM 5 小时池、OpenAI 周窗口和「今天」的左栏概览；锁定时番茄钟只传阶段、开始时间与目标结束时间。
   Today 清单、当前计时和待确认时段的任务标题仅在 `/today` 页出现。
 - **稳态 = WebSocket 声明订阅**：页面挂载后连 `/ws`，发送
   `{"type":"subscribe","tab":…,"vw":…,"vh":…,"dpr":…}`；服务端 hub 把
@@ -232,11 +232,11 @@ GET https://api.tavily.com/usage
   永不为数据等：页面从缓存快照起步，新鲜数字随后按节奏以普通 update 到达）
 - **topic 粒度刻意细**（`packages/shared/src/topics.ts` 的 `TOPICS_FOR_TAB`）：
 
-  | tab  | 声明的 topic                                                                  |
-  | ---- | ----------------------------------------------------------------------------- |
-  | 时钟 | `glm:rail`（仅 5 小时池）、`codex:rail`（仅周窗口）、`today:counts`（仅计数） |
-  | GLM  | `glm:quota`、`glm:usage`、`codex:full`、`today:counts`、`deepseek`、`tavily`  |
-  | 今天 | `glm:rail`、`codex:rail`、`today:full`、`today:tracker`、`today:focus`        |
+  | tab  | 声明的 topic                                                                                      |
+  | ---- | ------------------------------------------------------------------------------------------------- |
+  | 时钟 | `glm:rail`（仅 5 小时池）、`codex:rail`（仅周窗口）、`today:counts`（仅计数）、`today:focus-rail` |
+  | GLM  | `glm:quota`、`glm:usage`、`codex:full`、`today:counts`、`today:focus-rail`、`deepseek`、`tavily`  |
+  | 今天 | `glm:rail`、`codex:rail`、`today:full`、`today:tracker`、`today:focus`                            |
 
 - **服务端节奏**（hub.ts 的 `createPanelHub`，锁定态取 locked 列；锁定是**全局**的，
   所有连接一起换档）：

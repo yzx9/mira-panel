@@ -422,9 +422,11 @@ try {
   });
   await focusRail.getByText("待确认", { exact: true }).waitFor();
   assert.match(await focusRail.innerText(), /12\s*分钟/);
+  const clockTimer = clock.page.locator(".clock-focus");
+  assert.match(await clockTimer.innerText(), /已专注 18 \/ 25 分钟/);
   clock.send({ type: "locked", locked: true, now });
-  await focusRail.waitFor({ state: "detached" });
-  clock.send({ type: "locked", locked: false, now });
+  await focusRail.getByText("已专注", { exact: true }).waitFor();
+  assert.match(await focusRail.innerText(), /18\s*分钟/);
   clock.send({
     type: "update",
     topic: "today:focus-rail",
@@ -433,6 +435,12 @@ try {
   });
   await focusRail.getByText("已休息", { exact: true }).waitFor();
   assert.match(await focusRail.innerText(), /3\s*分钟/);
+  assert.match(await clockTimer.innerText(), /已休息 3 \/ 5 分钟/);
+  clock.send({ type: "update", topic: "today:focus-rail", now, data: state.focus });
+  await clockTimer.waitFor({ state: "detached" });
+  await focusRail.waitFor({ state: "detached" });
+  clock.send({ type: "locked", locked: false, now });
+  await clock.page.getByRole("button", { name: "锁定", exact: true }).waitFor();
   const actionBox = (p, name) => p.getByRole("button", { name, exact: true }).boundingBox();
   const refreshBox = await actionBox(clock.page, "刷新数据");
   const reloadBox = await actionBox(clock.page, "刷新页面");
@@ -447,7 +455,9 @@ try {
   assert.deepEqual(clock.errors, []);
   await clock.context.close();
 
-  const locked = await openFixture(state, { tab: "clock", locked: true });
+  const locked = await openFixture(clockFocus, { tab: "clock", locked: true });
+  assert.match(await locked.page.locator(".clock-focus").innerText(), /已专注 18 \/ 25 分钟/);
+  assert.match(await locked.page.locator(".today-preview-focus").innerText(), /18\s*分钟/);
   const disabledRefresh = locked.page.getByRole("button", { name: "刷新数据" });
   assert.ok(await disabledRefresh.isVisible());
   assert.ok(await disabledRefresh.isDisabled());

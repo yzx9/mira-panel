@@ -50,14 +50,14 @@ test("the summary distinguishes zeros, unestimated work, and expired numbers", (
   const values = todaySummaryReadout(today, history, now);
   assert.deepEqual(
     values.map(({ value }) => value),
-    ["0", "3", "0m", "—"],
+    ["2", "0m", "—"],
   );
   assert.deepEqual(
     values.map(({ stale }) => stale),
-    [true, false, true, false],
+    [false, true, false],
   );
-  assert.equal(values[1].detail, "项 · 剩 2 项");
-  assert.equal(values[3].detail, "2 项未估时");
+  assert.equal(values[0].detail, "/ 3 项");
+  assert.equal(values[2].detail, "2 项未估时");
   assert.ok(
     todaySummaryReadout(today, history, validUntil).every(
       ({ value, stale }) => value === "—" && !stale,

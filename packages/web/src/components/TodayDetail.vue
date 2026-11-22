@@ -152,7 +152,6 @@ function updateSchedule(kind: "snooze" | "clear-time"): void {
     </div>
   </section>
   <section class="card wide today-list" aria-label="今日待办">
-    <TodaySummary :today="today" :history="history" :now="now" />
     <table class="rows" :class="{ 'today-page-full': visible.length === TODAY_PAGE_ROWS }">
       <tbody>
         <tr v-if="visible.length === 0">
@@ -192,24 +191,29 @@ function updateSchedule(kind: "snooze" | "clear-time"): void {
         </tr>
       </tbody>
     </table>
-    <aside class="today-controls" aria-label="今日清单导航">
-      <div class="today-view-switch" role="group" aria-label="清单类别">
-        <button type="button" :aria-pressed="view === 'main'" @click="view = 'main'">
-          <span>待办</span>
-        </button>
-        <button type="button" :aria-pressed="view === 'later'" @click="view = 'later'">
-          <span>稍后</span>
-        </button>
+    <footer class="today-footer">
+      <TodaySummary :today="today" :history="history" :now="now" />
+      <div class="today-controls">
+        <div class="today-view-switch" role="group" aria-label="清单类别">
+          <button type="button" :aria-pressed="view === 'main'" @click="view = 'main'">待办</button>
+          <button type="button" :aria-pressed="view === 'later'" @click="view = 'later'">
+            稍后
+          </button>
+        </div>
+        <nav class="today-pagination" aria-label="翻页">
+          <button type="button" aria-label="上一页" :disabled="currentPage <= 1" @click="turn(-1)">
+            ◀
+          </button>
+          <button
+            type="button"
+            aria-label="下一页"
+            :disabled="currentPage >= total"
+            @click="turn(1)"
+          >
+            ▶
+          </button>
+        </nav>
       </div>
-      <nav class="today-pagination" aria-label="翻页">
-        <button type="button" aria-label="上一页" :disabled="currentPage <= 1" @click="turn(-1)">
-          ▲
-        </button>
-        <span class="page-ind">{{ currentPage }}/{{ total }}</span>
-        <button type="button" aria-label="下一页" :disabled="currentPage >= total" @click="turn(1)">
-          ▼
-        </button>
-      </nav>
-    </aside>
+    </footer>
   </section>
 </template>

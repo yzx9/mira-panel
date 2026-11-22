@@ -30,29 +30,22 @@ export function todaySummaryReadout(
   const unestimated = estimate?.unestimated ?? 0;
   return [
     {
-      id: "completed",
-      label: "今日完成",
-      value: stats ? fmtInt(stats.completed) : "—",
-      detail: stats ? "项" : "",
-      stale: !!stats && !!history?.stale,
-    },
-    {
-      id: "scheduled",
-      label: "当前安排",
-      value: plan ? fmtInt(plan.scheduled) : "—",
-      detail: plan && today.count != null ? `项 · 剩 ${fmtInt(today.count)} 项` : "",
+      id: "remaining",
+      label: "剩余",
+      value: plan && today.count != null ? fmtInt(today.count) : "—",
+      detail: plan ? `/ ${fmtInt(plan.scheduled)} 项` : "",
       stale: !!plan && today.stale,
     },
     {
       id: "logged",
-      label: "今日已记",
+      label: "已记",
       value: compactDuration(stats?.loggedMs),
       detail: "",
       stale: stats?.loggedMs != null && !!history?.stale,
     },
     {
       id: "estimate",
-      label: "剩余预计",
+      label: "预计剩余",
       value:
         !estimate || (estimate.remainingMs === 0 && unestimated > 0)
           ? "—"

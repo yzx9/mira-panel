@@ -767,53 +767,55 @@ main.today-main {
   margin-right: 16px;
 }
 .today-list {
-  padding-block: 0;
+  padding: 16px 32px 24px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 64px;
-  grid-template-rows: 124px minmax(0, 1fr);
-  gap: 12px 36px;
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+  gap: 12px;
 }
-.today-summary {
-  grid-column: 1 / -1;
-  display: grid;
-  /* Give counts with qualifiers, especially unestimated work, more room. */
-  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.05fr) minmax(0, 0.85fr) minmax(0, 1.2fr);
-  gap: 16px;
+.today-footer {
+  display: flex;
+  justify-content: space-between;
   align-items: center;
-  padding: 6px 0;
-  border-bottom: 1px solid currentColor;
+  gap: 24px;
+  padding-top: 18px;
+  border-top: 1px solid currentColor;
   white-space: nowrap;
 }
-.today-summary > div {
-  /* Leave room for descenders in the kiosk font's fallback metrics. */
-  padding-bottom: 4px;
-}
+.today-summary,
+.today-summary > div,
 .today-summary dt,
 .today-summary dd {
   display: flex;
-  gap: 10px;
-  min-width: 0;
+  align-items: baseline;
+}
+.today-summary {
+  align-items: center;
+  gap: 32px;
+  font-size: 24px;
+}
+.today-summary > div,
+.today-summary dd {
+  gap: 8px;
 }
 .today-summary dt {
   align-items: center;
-  font-size: 32px;
-  line-height: 36px;
+  gap: 6px;
 }
 .today-summary svg {
-  width: 36px;
-  height: 36px;
+  width: 28px;
+  height: 28px;
   flex: none;
 }
-.today-summary dd {
-  align-items: baseline;
-  margin-top: 4px;
-  font-size: 24px;
-  line-height: 1.2;
-}
 .today-summary dd b {
-  font-size: 52px;
+  font-size: 34px;
+  font-weight: 700;
+}
+.today-summary [data-metric="remaining"] dd b {
+  font-size: 48px;
   font-weight: 900;
-  line-height: 1.28;
+}
+.today-summary dd span {
+  font-size: 22px;
 }
 .today-summary-stale {
   font-size: 22px;
@@ -854,9 +856,7 @@ main.today-main {
   width: 112px;
   text-align: right;
 }
-.today-list td button,
-.today-view-switch button,
-.today-pagination button {
+.today-list td button {
   width: 44px;
 }
 .today-title {
@@ -882,33 +882,24 @@ main.today-main {
   white-space: nowrap;
   font-size: 24px;
 }
-.today-controls {
-  align-self: center;
-  display: grid;
-  gap: 24px;
-}
+.today-controls,
 .today-view-switch,
 .today-pagination {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  justify-items: center;
+  display: flex;
+  align-items: center;
   gap: 8px;
 }
+.today-controls {
+  flex: none;
+  gap: 20px;
+}
+.today-controls button {
+  min-height: 52px;
+  min-width: 52px;
+}
 .today-view-switch button {
-  display: grid;
-  place-items: center;
-  padding-block: 10px;
+  padding-inline: 14px;
   font-size: 24px;
-}
-.today-view-switch button span {
-  writing-mode: vertical-rl;
-  text-orientation: upright;
-  line-height: 1;
-}
-.today-pagination .page-ind {
-  font-size: 22px;
-  font-weight: 700;
-  line-height: 1.2;
 }
 .today-view-switch button[aria-pressed="true"] {
   background: #000;

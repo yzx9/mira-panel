@@ -747,7 +747,13 @@ export async function createPanelServices(
       tracker: {
         intervalMs: 15_000,
         lockedIntervalMs: 10 * MIN,
-        fetch: api.current,
+        async fetch() {
+          // The tracker can see an external start between focus ticks. Share the
+          // actual read so adoption is guarded across it and never re-queries SP.
+          const current = api.current();
+          await focus.adoptActiveRound(() => current, { publish: true });
+          return current;
+        },
         empty: () => null,
       },
       focus: {

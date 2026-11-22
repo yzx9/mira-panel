@@ -254,6 +254,33 @@ test("the first focus read after boot picks up a live SP task without a task wri
   assert.equal(reads, 1);
 });
 
+test("a tracker poll starts focus as soon as a remote task appears between focus ticks", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "mira-tracker-focus-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  let reads = 0;
+  const { hub } = await createPanelServices("test", fakeLock(), {
+    focusFile: join(dir, "focus.json"),
+    api: {
+      ...createTaskApi(async () =>
+        assert.fail("Observing a tracker must not call another endpoint"),
+      ),
+      current: async () => (++reads === 1 ? null : { id: "remote", title: "Remote task" }),
+    },
+  });
+  assert.equal(payloadFor("today:focus", await hub.get("focus")).phase, "idle");
+  t.mock.timers.tick(15_000);
+  assert.equal(payloadFor("today:tracker", await hub.get("tracker")).current?.id, "remote");
+  const round = payloadFor("today:focus", await hub.get("focus"));
+  assert.equal(round.phase, "work");
+  assert.equal(round.startedAt, start + 15_000);
+  t.mock.timers.tick(15_000);
+  await hub.get("tracker");
+  assert.deepEqual(payloadFor("today:focus", await hub.get("focus")), round);
+  assert.equal(reads, 3);
+});
+
 const timedTask: TodayTask = {
   id: "task",
   title: "Scheduled task",

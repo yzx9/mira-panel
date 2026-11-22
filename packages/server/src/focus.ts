@@ -393,18 +393,28 @@ export function createFocus(deps: FocusDeps) {
         },
       };
     },
-    async adoptActiveRound(readTracker: () => Promise<CurrentTask | null>): Promise<void> {
+    async adoptActiveRound(
+      readTracker: () => Promise<CurrentTask | null>,
+      { publish = false } = {},
+    ): Promise<void> {
       if (!canAdoptActiveRound()) return;
       const version = operationVersion;
+      const session = unlockVersion;
       const active = await readTracker();
       // Don't apply an observation across an explicit pause, start or lock.
-      if (!active || version !== operationVersion || !canAdoptActiveRound()) return;
+      if (
+        !active ||
+        version !== operationVersion ||
+        session !== unlockVersion ||
+        !canAdoptActiveRound()
+      )
+        return;
       await run("adopt", async () => {
         if (deps.locked()) return "locked";
         // SP provides no session start timestamp. Start the local clock at
         // observation, not at an invented time based on cumulative task totals.
-        // The focus source reading this snapshot will broadcast the update.
-        set("work", deps.workMs ?? FOCUS_WORK_MS, false);
+        // A focus read already publishes its result; a tracker read needs to notify focus subscribers.
+        set("work", deps.workMs ?? FOCUS_WORK_MS, publish);
         return "ok";
       });
     },

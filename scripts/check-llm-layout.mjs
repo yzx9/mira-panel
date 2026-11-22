@@ -95,8 +95,9 @@ async function openFixture(
   page.on("console", (msg) => {
     // Expected HTTP errors from mocked writes are asserted in the UI below.
     const expectedWriteError =
-      /\/api\/(unlock|today\/(review|tasks\/[a-zA-Z0-9_-]+\/done))$/.test(msg.location().url) &&
-      /status of (403|409|502)\b/.test(msg.text());
+      /\/api\/(unlock|today\/(review|tasks\/[a-zA-Z0-9_-]+\/(done|snooze|clear-time)))$/.test(
+        msg.location().url,
+      ) && /status of (403|409|502)\b/.test(msg.text());
     if (!expectedWriteError && (msg.type() === "error" || /hydration|mismatch/i.test(msg.text())))
       errors.push(msg.text());
   });
@@ -162,7 +163,8 @@ async function assertFits(page) {
     const rect = dialog?.getBoundingClientRect();
     const overflow = [
       ...document.querySelectorAll(
-        ".llm-card, .usage-dialog, .usage-dialog-content, .llm-preview-column",
+        ".llm-card, .usage-dialog, .usage-dialog-content, .llm-preview-column, " +
+          ".focus-card, .focus-reminder, .today-list, .today-view-switch",
       ),
     ]
       .filter((el) => el.scrollHeight > el.clientHeight + 2 || el.scrollWidth > el.clientWidth + 2)
@@ -505,7 +507,15 @@ try {
   tasks.today.rows = Array.from({ length: 11 }, (_, i) => ({
     id: `task-${i + 1}`,
     title: i === 8 ? "很长的任务标题".repeat(32) : `示例任务 ${i + 1}`,
-    depth: i === 2 ? 1 : 0,
+    depth: i === 2 || i === 5 ? 1 : 0,
+    parentId: i === 2 ? "task-2" : i === 5 ? "task-5" : undefined,
+    childIds: i === 1 ? ["task-3"] : i === 4 ? ["task-6"] : undefined,
+    meta:
+      i === 8
+        ? "+很长的项目 #细节 ".repeat(32)
+        : i === 0 || i === 5
+          ? "+面板 #验收 @10-31"
+          : undefined,
     scheduledAt: i === 5 ? now + 11 * 60_000 : null,
     when: i === 5 ? "18:11" : "",
     effort: i === 5 ? "1h30m/—" : "20m/1h",
@@ -519,6 +529,9 @@ try {
   ]) {
     const scaled = await openFixture(tasks, { ...viewport, tab: "today" });
     await assertFits(scaled.page);
+    await scaled.page.getByRole("button", { name: "稍后", exact: true }).click();
+    await scaled.page.getByText("示例任务 6", { exact: true }).waitFor();
+    await assertFits(scaled.page);
     assert.deepEqual(scaled.errors, []);
     await scaled.context.close();
   }
@@ -529,6 +542,12 @@ try {
   const taskRows = todayPage.page.locator(".today-list tbody tr");
   assert.equal(await taskRows.count(), 10);
   assert.equal(await first.locator(".today-effort").innerText(), "20m/1h");
+  const taskTitle = first.locator(".today-title span").first();
+  const taskMeta = first.locator(".today-task-meta");
+  assert.equal(await taskMeta.innerText(), "+面板 #验收 @10-31");
+  const taskTitleBox = await taskTitle.boundingBox();
+  const taskMetaBox = await taskMeta.boundingBox();
+  assert.ok(taskMetaBox.y >= taskTitleBox.y + taskTitleBox.height);
   assert.equal(await taskRows.nth(5).locator(".today-when").innerText(), "18:11");
   assert.equal(await taskRows.nth(5).locator(".today-effort").innerText(), "1h30m/—");
   const heights = await taskRows.evaluateAll((rows) =>
@@ -563,7 +582,8 @@ try {
   await screenshot(todayPage.page, "today-no-reminder");
   todayPage.send({ type: "update", topic: "today:focus", now: now + 60_000, data: tasks.focus });
   await todayPage.page.getByText("即将开始", { exact: true }).waitFor();
-  assert.equal(await hero.getByRole("button").count(), 1);
+  assert.equal(await hero.getByRole("button").count(), 3);
+  await assertFits(todayPage.page);
   assert.deepEqual(await first.boundingBox(), before);
   assert.equal((await hero.boundingBox()).height, 500);
   await screenshot(todayPage.page, "today-with-reminder");
@@ -683,6 +703,150 @@ try {
     await view.context.close();
   }
 
+  const minute = 60_000;
+  const planning = structuredClone(state);
+  const manualRows = tasks.today.rows.map((row) => ({ ...row, scheduledAt: null, when: "" }));
+  const futureRows = Array.from({ length: 12 }, (_, i) => {
+    const minutes = i < 2 ? i + 11 : i + 38;
+    return {
+      id: `ahead-${i + 1}`,
+      title: i === 0 ? `预约 1 ${"很长的任务标题".repeat(32)}` : `预约 ${i + 1}`,
+      depth: 0,
+      scheduledAt: now + minutes * minute,
+      when: `18:${minutes}`,
+      meta: i === 0 ? "+很长的项目 #标签 @11-01 ".repeat(32) : "+规划 #稍后 @11-01",
+      effort: "0m/30m",
+    };
+  });
+  const planningRows = [...manualRows, ...futureRows];
+  planning.today = { ...health, count: planningRows.length, rows: planningRows };
+  const planner = await openFixture(planning, { tab: "today" });
+  const plannerPage = planner.page;
+  const todo = plannerPage.getByRole("button", { name: "待办", exact: true });
+  const later = plannerPage.getByRole("button", { name: "稍后", exact: true });
+  const nextPage = plannerPage.getByRole("button", { name: "下一页", exact: true });
+  const pageIndex = plannerPage.locator(".page-ind");
+  const reminder = plannerPage.locator(".focus-reminder-copy");
+  const snooze = plannerPage.getByRole("button", { name: "推迟 15 分钟", exact: true });
+  const clearTime = plannerPage.getByRole("button", { name: "取消时间", exact: true });
+  const nextMain = plannerPage.locator(".today-list tbody tr").first();
+  const plannerCount = plannerPage.locator('.rail a[href="/today"] .today-preview-count');
+  const updatePlanning = (rows, at) =>
+    planner.send({
+      type: "update",
+      topic: "today:full",
+      now: at,
+      data: { ...planning.today, count: rows.length, rows },
+    });
+  const expectSchedulePost = (route, scheduledAt) => {
+    const req = route.request();
+    assert.equal(req.method(), "POST");
+    assert.equal(req.headers()["x-panel-write"], "1");
+    assert.equal(req.headers()["content-type"], "application/json");
+    assert.deepEqual(req.postDataJSON(), { scheduledAt });
+  };
+
+  assert.equal(await todo.getAttribute("aria-pressed"), "true");
+  await nextPage.click();
+  assert.equal(await pageIndex.innerText(), "2/2");
+  assert.match(await nextMain.innerText(), /示例任务 11/);
+  await later.click();
+  assert.equal(await later.getAttribute("aria-pressed"), "true");
+  assert.equal(await pageIndex.innerText(), "1/2");
+  assert.match(await nextMain.locator(".today-task-meta").innerText(), /\+很长的项目 #标签 @11-01/);
+  assert.equal(await nextMain.locator(".today-when").innerText(), "18:11");
+  await assertFits(plannerPage);
+  await screenshot(plannerPage, "today-later");
+  await nextPage.click();
+  assert.match(await nextMain.innerText(), /预约 11/);
+  await todo.click();
+  assert.equal(await pageIndex.innerText(), "2/2");
+  assert.match(await nextMain.innerText(), /示例任务 11/);
+
+  updatePlanning(planningRows, now + minute);
+  await reminder.getByText("即将开始", { exact: true }).waitFor();
+  assert.match(await reminder.innerText(), /10 分钟后 · 18:11 预约 1/);
+  assert.doesNotMatch(await reminder.innerText(), /另有/);
+  const dueAt = futureRows[0].scheduledAt;
+  const snoozeAt = futureRows[1].scheduledAt;
+  updatePlanning(planningRows, dueAt);
+  await reminder.getByText("已到开始时间", { exact: true }).waitFor();
+  assert.match(await reminder.innerText(), /18:11 预约 1[\s\S]*另有 1 项/);
+  await later.click();
+  assert.equal(await pageIndex.innerText(), "2/2");
+  assert.match(await nextMain.innerText(), /预约 11/);
+  await assertFits(plannerPage);
+  await screenshot(plannerPage, "today-due-reminder");
+  updatePlanning(planningRows, snoozeAt);
+
+  let snoozeAttempts = 0;
+  const snoozeAck = Promise.withResolvers();
+  await plannerPage.route("**/api/today/tasks/ahead-1/snooze", async (route) => {
+    expectSchedulePost(route, dueAt);
+    if (++snoozeAttempts === 1) {
+      await route.fulfill({ status: 409, json: { result: "schedule-conflict" } });
+      return;
+    }
+    await snoozeAck.promise;
+    await route.fulfill({ json: { result: "ok" } });
+  });
+  await snooze.click();
+  await plannerPage.getByText("计划时间已更改，请核对 SP", { exact: true }).waitFor();
+  assert.match(await reminder.innerText(), /18:11 预约 1/);
+  await snooze.click();
+  assert.ok(await snooze.isDisabled());
+  assert.ok(await clearTime.isDisabled());
+  assert.match(await reminder.innerText(), /18:11 预约 1/);
+  snoozeAck.resolve();
+  await plannerPage.waitForFunction(
+    () => !document.querySelector(".focus-reminder-actions button").disabled,
+  );
+  // HTTP success alone doesn't move or clear the reminder; the WS snapshot does.
+  assert.match(await reminder.innerText(), /18:11 预约 1/);
+  assert.equal(snoozeAttempts, 2);
+  const resumedAt = snoozeAt + 15 * minute;
+  const snoozedRows = planningRows.map((row) =>
+    row.id === "ahead-1"
+      ? { ...row, scheduledAt: resumedAt, when: "18:27", reminderSuppressed: "until-due" }
+      : row,
+  );
+  updatePlanning(snoozedRows, snoozeAt);
+  await reminder.getByText(/18:12 预约 2/).waitFor();
+
+  const clearedRows = snoozedRows.map((row) =>
+    row.id === "ahead-2" ? { ...row, scheduledAt: null, when: "" } : row,
+  );
+  const clearAck = Promise.withResolvers();
+  await plannerPage.route("**/api/today/tasks/ahead-2/clear-time", async (route) => {
+    expectSchedulePost(route, snoozeAt);
+    updatePlanning(clearedRows, snoozeAt);
+    await clearAck.promise;
+    await route.fulfill({ json: { result: "ok" } });
+  });
+  await clearTime.click();
+  await clearTime.waitFor({ state: "detached" });
+  assert.ok(await nextMain.getByRole("button", { name: /^完成 / }).isDisabled());
+  clearAck.resolve();
+  await todo.click();
+  assert.equal(await pageIndex.innerText(), "2/2");
+  const clearedRow = plannerPage.getByRole("button", { name: "完成 预约 2", exact: true });
+  await clearedRow.waitFor();
+  await plannerPage.waitForFunction(
+    () => !document.querySelector('[aria-label="完成 预约 2"]').disabled,
+  );
+  const shortened = clearedRows.slice(0, -2);
+  updatePlanning(shortened, resumedAt - 1);
+  await plannerCount.getByText(new RegExp(`^${shortened.length}\\s*项$`)).waitFor();
+  assert.equal(await reminder.innerText(), "");
+  updatePlanning(clearedRows, resumedAt);
+  await reminder.getByText(/18:27 预约 1/).waitFor();
+  await later.click();
+  assert.equal(await pageIndex.innerText(), "1/2");
+  assert.equal(await nextMain.locator(".today-when").innerText(), "18:27");
+  await assertFits(plannerPage);
+  assert.deepEqual(planner.errors, []);
+  await planner.context.close();
+
   const absence = structuredClone(tasks);
   absence.tracker.current = null;
   absence.focus = {
@@ -758,7 +922,16 @@ try {
   await returnPage.context.close();
 
   const todayNoJs = await openFixture(tasks, { tab: "today", js: false });
-  assert.match(await todayNoJs.page.locator("main").innerText(), /已专注[\s\S]*示例任务 1/);
+  assert.match(
+    await todayNoJs.page.locator("main").innerText(),
+    /已专注[\s\S]*示例任务 1[\s\S]*\+面板 #验收 @10-31/,
+  );
+  assert.equal(
+    await todayNoJs.page
+      .getByRole("button", { name: "待办", exact: true })
+      .getAttribute("aria-pressed"),
+    "true",
+  );
   await assertFits(todayNoJs.page);
   await todayNoJs.context.close();
 

@@ -106,8 +106,6 @@ export interface CodexState extends Health {
   resetCredits: number | null;
 }
 
-/** One visible task row. `when` is the server-formatted due label
- *  ("今天 14:30" / "明天 09:00" / "10-20 08:00", "" when no due date). */
 export interface CurrentTask {
   id: string;
   title: string;
@@ -117,8 +115,17 @@ export interface CurrentTask {
 export interface TodayTask extends CurrentTask {
   depth: number;
   scheduledAt: number | null;
+  /** Server-formatted planned start time, empty when none. */
   when: string;
   effort: string;
+  /** Server-formatted +project #tags @deadline. */
+  meta?: string;
+  childIds?: string[];
+  /** Upstream entity order, independent of the manually ordered Today rows. */
+  sourceRank?: number;
+  /** Earliest immediate child time not represented by an unfinished Today row. */
+  outsideChildTime?: number | null;
+  reminderSuppressed?: "until-due" | "started";
 }
 
 export interface TodayState extends Health {

@@ -1,11 +1,18 @@
 import { Agent as HttpAgent, request as httpRequest } from "node:http";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
-import { fmtTime, taskEffortLabel, type CurrentTask, type TodayTask } from "@mira-panel/shared";
+import {
+  fmtDate,
+  fmtTime,
+  taskEffortLabel,
+  type CurrentTask,
+  type TodayTask,
+} from "@mira-panel/shared";
 import { panelSecret } from "../secrets.ts";
 
 export interface TodayBody {
   rows: TodayTask[] | null;
   count: number | null;
+  todayStr?: string | null;
 }
 
 export interface TaskApi {
@@ -14,15 +21,24 @@ export interface TaskApi {
   start(id: string): Promise<void>;
   stop(mayDispatch?: () => boolean): Promise<void>;
   done(id: string): Promise<void>;
+  updateSchedule(
+    id: string,
+    expectedScheduledAt: number,
+    expectedTodayStr: string,
+    target: number | null,
+    mayDispatch?: () => boolean,
+  ): Promise<"conflict" | { scheduledAt: number | null; when: string }>;
   daySpent(id: string, date: string): Promise<number | null>;
   addTime(id: string, date: string, duration: number, mayDispatch?: () => boolean): Promise<number>;
 }
 
 export class TaskApiError extends Error {
   readonly uncertain: boolean;
-  constructor(message: string, uncertain = false) {
+  readonly status: number | undefined;
+  constructor(message: string, uncertain = false, status?: number) {
     super(message);
     this.uncertain = uncertain;
+    this.status = status;
   }
 }
 
@@ -36,21 +52,55 @@ export class DispatchCancelled extends TaskApiError {
 export const validTaskId = (id: unknown): id is string =>
   typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
 
+export const validScheduledAt = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 8.64e15;
+
 const MAX_DAY_MS = 24 * 60 * 60 * 1000;
+const DEADLINE_FIELDS = ["deadlineDay", "deadlineWithTime", "deadlineRemindAt"] as const;
+
+function validDate(date: unknown): date is string {
+  if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date.startsWith("0000-")) {
+    return false;
+  }
+  const parsed = new Date(`${date}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
+}
 
 function validateDate(date: string) {
-  if (/^\d{4}-\d{2}-\d{2}$/.test(date) && !date.startsWith("0000-")) {
-    const parsed = new Date(`${date}T00:00:00.000Z`);
-    if (Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date) return;
-  }
-  throw new TaskApiError("工时日期无效");
+  if (!validDate(date)) throw new TaskApiError("工时日期无效");
+}
+
+function optionalRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
 }
 
 function record(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new TaskApiError("SP 返回了无法识别的数据");
-  }
-  return value as Record<string, unknown>;
+  const data = optionalRecord(value);
+  if (!data) throw new TaskApiError("SP 返回了无法识别的数据");
+  return data;
+}
+
+function scheduleView(scheduledAt: number | null) {
+  return { scheduledAt, when: scheduledAt === null ? "" : fmtTime(new Date(scheduledAt)) };
+}
+
+const taskIds = (value: unknown): string[] | undefined =>
+  Array.isArray(value) ? [...new Set(value.filter(validTaskId))] : undefined;
+
+function logicalDate(status: unknown): string | undefined {
+  const date = optionalRecord(status)?.todayStr;
+  return validDate(date) ? date : undefined;
+}
+
+function isTracking(status: unknown, id: string): boolean {
+  const s = optionalRecord(status);
+  return (
+    s?.currentTaskId === id ||
+    optionalRecord(s?.currentTask)?.id === id ||
+    optionalRecord(s?.trackingOnOtherDevice)?.taskId === id
+  );
 }
 
 function identity(value: unknown): CurrentTask {
@@ -78,42 +128,119 @@ function dayTotal(value: unknown, id: string, date: string): number | null {
     : null;
 }
 
-/** Today membership comes from /tasks; the virtual tag carries only rank. */
-export function orderToday(tasks: unknown, tags: unknown): TodayBody {
-  if (!Array.isArray(tasks) || !Array.isArray(tags)) {
-    throw new TaskApiError("SP 返回了无法识别的清单");
-  }
-  const order = tags.map(record).find((tag) => tag.id === "TODAY")?.taskIds;
-  const byId = new Map(
-    tasks.map((item) => {
-      const { id, title } = identity(item);
-      const t = record(item);
-      const due = t.dueWithTime;
-      const scheduledAt =
-        typeof due === "number" && Number.isFinite(due) && due > 0 && due <= 8.64e15 ? due : null;
+function todayTaskMap(tasks: unknown) {
+  if (!Array.isArray(tasks)) throw new TaskApiError("SP 返回了无法识别的清单");
+  return new Map(
+    tasks.map((item, sourceRank) => {
+      const task = identity(item);
+      const data = record(item);
       return [
-        id,
+        task.id,
         {
-          id,
-          title,
-          scheduledAt,
-          when: scheduledAt === null ? "" : fmtTime(new Date(scheduledAt)),
-          effort: taskEffortLabel(t.timeSpent, t.timeEstimate),
-          done: t.isDone === true,
-          parent: validTaskId(t.parentId) ? t.parentId : null,
-          children: Array.isArray(t.subTaskIds) ? t.subTaskIds.filter(validTaskId) : [],
+          ...task,
+          ...scheduleView(validScheduledAt(data.dueWithTime) ? data.dueWithTime : null),
+          effort: taskEffortLabel(data.timeSpent, data.timeEstimate),
+          done: data.isDone === true,
+          childIds: taskIds(data.subTaskIds),
+          sourceRank,
+          data,
         },
       ] as const;
     }),
   );
+}
+
+type TodayTaskMap = ReturnType<typeof todayTaskMap>;
+type TodayExtras = { projects?: unknown; outsideTasks?: unknown; status?: unknown };
+
+function missingTodayChildren(byId: TodayTaskMap): Set<string> {
+  const missing = new Set<string>();
+  for (const task of byId.values()) {
+    if (task.done) continue;
+    for (const child of task.childIds ?? []) if (!byId.has(child)) missing.add(child);
+  }
+  return missing;
+}
+
+function names(items: unknown): Map<string, string> {
+  const result = new Map<string, string>();
+  if (Array.isArray(items)) {
+    for (const item of items) {
+      const data = optionalRecord(item);
+      if (validTaskId(data?.id) && typeof data.title === "string" && data.title.trim()) {
+        result.set(data.id, data.title.trim());
+      }
+    }
+  }
+  return result;
+}
+
+function taskMeta(
+  task: Record<string, unknown>,
+  projects: Map<string, string>,
+  tags: Map<string, string>,
+): string {
+  const parts: string[] = [];
+  const project = validTaskId(task.projectId) ? projects.get(task.projectId) : undefined;
+  if (project) parts.push(`+${project}`);
+  for (const tagId of taskIds(task.tagIds) ?? []) {
+    const tag = tagId === "TODAY" ? undefined : tags.get(tagId);
+    if (tag) parts.push(`#${tag}`);
+  }
+  if (validScheduledAt(task.deadlineWithTime)) {
+    const deadline = new Date(task.deadlineWithTime);
+    parts.push(`@${fmtDate(deadline)} ${fmtTime(deadline)}`);
+  } else if (validDate(task.deadlineDay)) {
+    parts.push(`@${task.deadlineDay}`);
+  }
+  return parts.join(" ");
+}
+
+/** Today membership comes from /tasks; the virtual tag carries only rank. */
+export function orderToday(tasks: unknown, tags: unknown, extras: TodayExtras = {}): TodayBody {
+  return projectToday(todayTaskMap(tasks), tags, extras);
+}
+
+function projectToday(byId: TodayTaskMap, tags: unknown, extras: TodayExtras): TodayBody {
+  if (!Array.isArray(tags)) throw new TaskApiError("SP 返回了无法识别的清单");
+  const order = tags.map(optionalRecord).find((tag) => tag?.id === "TODAY")?.taskIds;
+  const projectNames = names(extras.projects);
+  const tagNames = names(tags);
+  const todayStr = logicalDate(extras.status);
+  const missing = missingTodayChildren(byId);
+  const outside = new Map<string, Record<string, unknown>>();
+  if (Array.isArray(extras.outsideTasks)) {
+    for (const item of extras.outsideTasks) {
+      const data = optionalRecord(item);
+      if (validTaskId(data?.id) && missing.has(data.id)) outside.set(data.id, data);
+    }
+  }
+  function outsideChildTime(task: NonNullable<ReturnType<TodayTaskMap["get"]>>) {
+    let earliest: number | null = null;
+    let hasOutside = false;
+    let hasMissing = false;
+    for (const id of task.childIds ?? []) {
+      const todayChild = byId.get(id);
+      if (todayChild && !todayChild.done) continue;
+      const child = todayChild?.data ?? outside.get(id);
+      if (validTaskId(child?.parentId) && child.parentId !== task.id) continue;
+      hasOutside = true;
+      if (!child) hasMissing = true;
+      const time = child?.dueWithTime;
+      if (validScheduledAt(time) && (earliest === null || time < earliest)) earliest = time;
+    }
+    return earliest ?? (hasOutside && !hasMissing ? null : undefined);
+  }
   const rows: TodayTask[] = [];
   const visited = new Set<string>();
-  const ids = [...(Array.isArray(order) ? order.filter(validTaskId) : []), ...byId.keys()];
+  const ids = [...(taskIds(order) ?? []), ...byId.keys()];
   function append(id: string, depth: number) {
     const t = byId.get(id);
     if (!t || visited.has(id)) return;
     visited.add(id);
-    if (!t.done)
+    if (!t.done) {
+      const meta = taskMeta(t.data, projectNames, tagNames);
+      const outsideTime = outsideChildTime(t);
       rows.push({
         id,
         title: t.title,
@@ -121,17 +248,23 @@ export function orderToday(tasks: unknown, tags: unknown): TodayBody {
         when: t.when,
         effort: t.effort,
         depth,
+        sourceRank: t.sourceRank,
+        ...(t.parentId ? { parentId: t.parentId } : {}),
+        ...(t.childIds ? { childIds: t.childIds } : {}),
+        ...(meta ? { meta } : {}),
+        ...(outsideTime !== undefined ? { outsideChildTime: outsideTime } : {}),
       });
-    for (const child of t.children)
-      if (byId.get(child)?.parent === id) append(child, Math.min(depth + 1, 1));
+    }
+    for (const child of t.childIds ?? [])
+      if (byId.get(child)?.parentId === id) append(child, Math.min(depth + 1, 1));
   }
   for (const id of ids) {
-    const parent = byId.get(id)?.parent;
+    const parent = byId.get(id)?.parentId;
     if (!parent || !byId.has(parent)) append(id, 0);
   }
   // Broken or missing child links must not hide a Today task.
   for (const id of ids) append(id, 0);
-  return { rows, count: rows.length };
+  return { rows, count: rows.length, ...(todayStr ? { todayStr } : {}) };
 }
 
 type Transport = (
@@ -239,7 +372,7 @@ export function createTaskApi(secret = panelSecret, request: Transport = directR
         response.status === 401 || response.status === 403
           ? "SP 拒绝了凭据"
           : `SP 请求失败（${response.status}）`;
-      throw new TaskApiError(message, method !== "GET" && response.status >= 500);
+      throw new TaskApiError(message, method !== "GET" && response.status >= 500, response.status);
     }
     try {
       const envelope = record(await response.json());
@@ -253,13 +386,21 @@ export function createTaskApi(secret = panelSecret, request: Transport = directR
     if (!validTaskId(id)) throw new TaskApiError("任务 ID 无效");
     return `/tasks/${encodeURIComponent(id)}`;
   };
+  // Optional enrichment failures do not hide the authenticated Today list.
+  const enrichment = (path: string) => call(path).catch(() => undefined);
   return {
     async list() {
-      const [tasks, tags] = await Promise.all([
+      const [tasks, tags, projects, status] = await Promise.all([
         call("/tasks?tagId=TODAY&includeDone=true"),
         call("/tags"),
+        enrichment("/projects"),
+        enrichment("/status"),
       ]);
-      return orderToday(tasks, tags);
+      const byId = todayTaskMap(tasks);
+      const outsideTasks = missingTodayChildren(byId).size
+        ? await enrichment("/tasks?source=active&includeDone=true")
+        : undefined;
+      return projectToday(byId, tags, { projects, outsideTasks, status });
     },
     async current() {
       const task = await call("/task-control/current");
@@ -273,6 +414,46 @@ export function createTaskApi(secret = panelSecret, request: Transport = directR
     },
     async done(id) {
       await call(taskPath(id), "PATCH", { isDone: true });
+    },
+    async updateSchedule(id, expectedScheduledAt, expectedTodayStr, target, mayDispatch) {
+      const path = taskPath(id);
+      if (
+        !validScheduledAt(expectedScheduledAt) ||
+        (target !== null && !validScheduledAt(target))
+      ) {
+        throw new TaskApiError("计划时间无效");
+      }
+      if (!validDate(expectedTodayStr)) return "conflict";
+      let before: Record<string, unknown> | undefined;
+      try {
+        before = optionalRecord(await call(`${path}?source=active`, "GET", undefined, mayDispatch));
+      } catch (error) {
+        if (error instanceof TaskApiError && error.status === 404) return "conflict";
+        throw error;
+      }
+      if (
+        before?.id !== id ||
+        before.isDone !== false ||
+        before.dueWithTime !== expectedScheduledAt
+      ) {
+        return "conflict";
+      }
+      const status = await call("/status", "GET", undefined, mayDispatch);
+      const todayStr = logicalDate(status);
+      if (todayStr !== expectedTodayStr || isTracking(status, id)) return "conflict";
+      const changes =
+        target === null ? { dueWithTime: null, dueDay: todayStr } : { dueWithTime: target };
+      const updated = optionalRecord(await call(path, "PATCH", changes, mayDispatch));
+      if (
+        updated?.id !== id ||
+        updated.isDone !== false ||
+        (updated.dueWithTime ?? null) !== target ||
+        (target === null && updated.dueDay !== todayStr) ||
+        DEADLINE_FIELDS.some((field) => (updated[field] ?? null) !== (before[field] ?? null))
+      ) {
+        throw new TaskApiError("SP 返回了无法核对的计划时间", true);
+      }
+      return scheduleView(target);
     },
     async daySpent(id, date) {
       validateDate(date);

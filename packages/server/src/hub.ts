@@ -34,8 +34,14 @@ import { fetchDeepSeekBalance } from "./data/deepseek.ts";
 import { fetchCodexLimits, type CodexBody } from "./data/codex.ts";
 import { fetchTavilyUsage } from "./data/tavily.ts";
 import { fetchGlmQuota, fetchGlmUsage, type GlmQuotaBody, type UsageRaw } from "./data/usage.ts";
-import { taskApi, type TaskApi, type TodayBody } from "./data/superProductivity.ts";
-import { createFocus, IDLE_FOCUS } from "./focus.ts";
+import {
+  DispatchCancelled,
+  TaskApiError,
+  taskApi,
+  type TaskApi,
+  type TodayBody,
+} from "./data/superProductivity.ts";
+import { createFocus, IDLE_FOCUS, type ScheduleAction } from "./focus.ts";
 import { openFocusStore } from "./focusStore.ts";
 import type { LockView } from "./lock.ts";
 import { noteClientViewportValues } from "./viewport.ts";
@@ -205,7 +211,15 @@ export function payloadFor<T extends TopicId>(
   return projectImpl(topic, s, locked) as TopicPayloadMap[T];
 }
 
+type ScheduleChange = Awaited<ReturnType<TaskApi["updateSchedule"]>>;
+
 export interface Hub {
+  /** Publish a verified schedule write without advancing the polling cadence. */
+  applySchedule(
+    action: ScheduleAction,
+    todayStr: string,
+    change: Exclude<ScheduleChange, "conflict">,
+  ): void;
   /** SSR read: cached state when fresher than the interval, else a fetch
    *  (deduped with anything in flight). Never rejects. */
   get(source: SourceName): Promise<AnySourceState>;
@@ -235,6 +249,8 @@ export function createHub(
     timer: ReturnType<typeof setInterval> | undefined;
     inflight: Promise<AnySourceState> | undefined;
     last: AnySourceState | undefined;
+    /** A confirmed schedule write supersedes any Today poll already in flight. */
+    revision: number;
     /** When the cache was last (re)filled — success or error-with-previous;
      *  hard failures with nothing ever served leave it 0 so reads retry. */
     at: number;
@@ -257,6 +273,7 @@ export function createHub(
       timer: undefined,
       inflight: undefined,
       last: undefined,
+      revision: 0,
       at: 0,
     };
 
@@ -305,23 +322,73 @@ export function createHub(
     }
   }
 
+  function carryTodayReminders(body: TodayBody, previous: TodayBody | null): TodayBody {
+    if (!Array.isArray(body?.rows)) return body;
+    const tracker = runs.tracker.last;
+    const current = tracker?.ok ? (tracker.payload as CurrentTask | null) : null;
+    const byId = new Map(
+      previous?.rows?.filter((row) => row.reminderSuppressed).map((row) => [row.id, row]),
+    );
+    let changed = false;
+    const rows = body.rows.map((row) => {
+      if (row.scheduledAt === null) return row;
+      const remembered = byId.get(row.id);
+      const suppression =
+        row.id === current?.id || row.id === current?.parentId
+          ? "started"
+          : remembered?.scheduledAt === row.scheduledAt
+            ? remembered.reminderSuppressed
+            : row.reminderSuppressed;
+      if (suppression === row.reminderSuppressed) return row;
+      changed = true;
+      return { ...row, reminderSuppressed: suppression };
+    });
+    return changed ? { ...body, rows } : body;
+  }
+
+  function consumeStartedReminder(): void {
+    const run = runs.today;
+    const last = run.last;
+    if (!last) return;
+    const body = last.payload as TodayBody;
+    const payload = carryTodayReminders(body, null);
+    if (payload === body) return;
+    run.last = { ...last, payload };
+    broadcastState("today", run.last);
+  }
+
   function tick(run: Run): Promise<AnySourceState> {
     if (run.inflight) return run.inflight;
+    const revision = run.revision;
     run.inflight = (async (): Promise<AnySourceState> => {
       try {
         const payload = await run.def.fetch();
+        if (revision !== run.revision) {
+          run.at = Date.now();
+          return run.last!;
+        }
         const state: AnySourceState = {
           ok: true,
           stale: false,
           error: null,
           fetchedAt: fmtTime(new Date()),
           fetchedDate: fmtDate(new Date()),
-          payload,
+          payload:
+            run.name === "today"
+              ? carryTodayReminders(
+                  payload as TodayBody,
+                  (run.last?.payload ?? null) as TodayBody | null,
+                )
+              : payload,
         };
         run.last = state;
         run.at = Date.now();
         return state;
       } catch (err) {
+        if (revision !== run.revision) {
+          run.at = Date.now();
+          return run.last!;
+        }
         // Never hand the panel an empty screen: keep serving the last good
         // numbers and mark them stale so the kiosk shows a visible warning.
         const previous = run.last;
@@ -346,7 +413,11 @@ export function createHub(
       }
     })();
     void run.inflight.then(
-      (state) => broadcastState(run.name, state),
+      (state) => {
+        if (revision !== run.revision || (run.name === "today" && state !== run.last)) return;
+        if (run.name === "tracker" && state.ok) consumeStartedReminder();
+        broadcastState(run.name, state);
+      },
       () => undefined, // tick never rejects; belt-and-braces for broadcast
     );
     return run.inflight;
@@ -400,6 +471,39 @@ export function createHub(
   // ---------------------------------------------------------- connections
 
   return {
+    applySchedule(action, todayStr, change) {
+      const run = runs.today;
+      const last = run.last;
+      const body = last?.payload as TodayBody | undefined;
+      if (!last || !body?.rows || body.todayStr !== todayStr) return;
+      const row = body.rows.find((row) => row.id === action.id);
+      // A concurrent post-write read may already have this occurrence, or a
+      // newer desktop edit. Add its mute if it matches; never undo a newer edit.
+      if (
+        !row ||
+        (row.scheduledAt !== action.scheduledAt && row.scheduledAt !== change.scheduledAt)
+      ) {
+        return;
+      }
+      const payload = carryTodayReminders(
+        {
+          ...body,
+          rows: body.rows.map((candidate) =>
+            candidate === row
+              ? {
+                  ...row,
+                  ...change,
+                  reminderSuppressed: change.scheduledAt === null ? undefined : "until-due",
+                }
+              : candidate,
+          ),
+        },
+        null,
+      );
+      run.revision++;
+      run.last = { ...last, payload };
+      broadcastState("today", run.last);
+    },
     get(source) {
       const run = runs[source];
       if (run.last && Date.now() - run.at < floorOf(run)) return Promise.resolve(run.last);
@@ -524,6 +628,30 @@ export async function createPanelServices(
     async canSelect(id) {
       const list = payloadFor("today:full", await hub.get("today"));
       return list.ok && list.rows?.some((row) => row.id === id) === true;
+    },
+    async updateSchedule(action, target, mayDispatch) {
+      const list = await hub.get("today");
+      if (!mayDispatch()) return "locked";
+      const body = list.payload as TodayBody | null;
+      if (!list.ok || !body?.todayStr) return "unavailable";
+      if (body.rows?.find((row) => row.id === action.id)?.scheduledAt !== action.scheduledAt) {
+        return "schedule-conflict";
+      }
+      try {
+        const change = await api.updateSchedule(
+          action.id,
+          action.scheduledAt,
+          body.todayStr,
+          target,
+          mayDispatch,
+        );
+        if (change === "conflict") return "schedule-conflict";
+        hub.applySchedule(action, body.todayStr, change);
+        return "ok";
+      } catch (err) {
+        if (err instanceof DispatchCancelled) return "locked";
+        return err instanceof TaskApiError && !err.uncertain ? "unavailable" : "uncertain";
+      }
     },
     locked: () => lockView.isLocked(),
     publish: () => {

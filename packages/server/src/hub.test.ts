@@ -10,7 +10,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import type { ServerMsg } from "@mira-panel/shared";
+import type { ServerMsg, TodayTask } from "@mira-panel/shared";
+
+import type { TodayBody } from "./data/superProductivity.ts";
 
 import {
   createHub,
@@ -181,6 +183,7 @@ test("the first focus read after boot picks up a live SP task without a task wri
       start: noWrites,
       stop: noWrites,
       done: noWrites,
+      updateSchedule: noWrites,
       daySpent: noWrites,
       addTime: noWrites,
     },
@@ -191,6 +194,85 @@ test("the first focus read after boot picks up a live SP task without a task wri
   assert.equal(reads, 1);
   assert.deepEqual(payloadFor("today:focus", await hub.forceRefresh("focus")), result);
   assert.equal(reads, 1);
+});
+
+const timedTask: TodayTask = {
+  id: "task",
+  title: "Scheduled task",
+  depth: 0,
+  scheduledAt: 1_800_000_000_000,
+  when: "11:00",
+  effort: "0m/—",
+  meta: "+Project #Tag @18:00",
+};
+const timedToday: TodayBody = { count: 1, rows: [timedTask], todayStr: "2027-01-15" };
+
+test("an acknowledged schedule supersedes a pending poll without another fetch", async (t) => {
+  let release!: (body: TodayBody) => void;
+  const slow = new Promise<TodayBody>((resolve) => {
+    release = resolve;
+  });
+  let reads = 0;
+  const hub = createHub(
+    "b1",
+    defs(
+      { fetches: 0 },
+      {
+        today: () => (++reads === 2 ? slow : timedToday),
+      },
+      60_000,
+    ),
+  );
+  const initial = await hub.get("today");
+  const clients = [fakeConn(), fakeConn()];
+  for (const conn of clients) t.after(subscribe(conn, hub, "today").close);
+  const rail = fakeConn();
+  t.after(subscribe(rail, hub, "clock").close);
+
+  const inflight = hub.forceRefresh("today");
+  const scheduledAt = timedTask.scheduledAt!;
+  const target = scheduledAt + 15 * 60_000;
+  hub.applySchedule({ kind: "snooze", id: "task", scheduledAt }, timedToday.todayStr!, {
+    scheduledAt: target,
+    when: "11:15",
+  });
+  const today = payloadFor("today:full", await hub.get("today"));
+  assert.equal(today.fetchedAt, initial.fetchedAt);
+  assert.equal(today.rows?.[0]?.scheduledAt, target);
+  assert.equal(today.rows?.[0]?.reminderSuppressed, "until-due");
+  assert.equal("todayStr" in today, false);
+  for (const conn of clients) {
+    assert.deepEqual(updatesOf(conn).findLast((m) => m.topic === "today:full")?.data, today);
+  }
+  assert.equal(JSON.stringify(updatesOf(rail)).includes("+Project"), false);
+
+  release(timedToday);
+  await inflight;
+  assert.deepEqual(payloadFor("today:full", await hub.get("today")), today);
+  for (const conn of clients) {
+    assert.deepEqual(updatesOf(conn).findLast((m) => m.topic === "today:full")?.data, today);
+  }
+  assert.equal(reads, 2);
+});
+
+test("observed tracking consumes that reminder through pause and refresh, not a later occurrence", async () => {
+  let current = { id: timedTask.id, title: timedTask.title } as {
+    id: string;
+    title: string;
+  } | null;
+  let body = timedToday;
+  const hub = createHub("b1", defs({ fetches: 0 }, { today: () => body, tracker: () => current }));
+  const visible = async () => payloadFor("today:full", await hub.get("today")).rows?.[0];
+  assert.equal((await visible())?.reminderSuppressed, undefined);
+  await hub.get("tracker");
+  assert.equal((await visible())?.reminderSuppressed, "started");
+  current = null;
+  await hub.forceRefresh("tracker");
+  await hub.forceRefresh("today");
+  assert.equal((await visible())?.reminderSuppressed, "started");
+  body = { ...timedToday, rows: [{ ...timedTask, scheduledAt: timedTask.scheduledAt! + 60_000 }] };
+  await hub.forceRefresh("today");
+  assert.equal((await visible())?.reminderSuppressed, undefined);
 });
 
 test("locked clock receives the live timer but never the review; only unlocked Today gets the title", async (t) => {

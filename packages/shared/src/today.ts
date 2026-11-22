@@ -1,4 +1,4 @@
-import type { FocusState, TodayTask } from "./types.ts";
+import type { CurrentTask, FocusState, TodayTask } from "./types.ts";
 
 export const FOCUS_WORK_MS = 25 * 60_000;
 export const FOCUS_BREAK_MS = 5 * 60_000;
@@ -46,17 +46,109 @@ export function focusReviewMinutes({ startedAt, endedAt }: NonNullable<FocusStat
   return elapsed < 60_000 ? "<1" : String(Math.floor(elapsed / 60_000));
 }
 
-export function upcomingTask(rows: readonly TodayTask[], currentId: string | null, now: number) {
-  let next: TodayTask | undefined;
-  let nearest = 10 * 60_000;
+/** Split the unfinished Today projection without changing its membership or manual order. */
+export function todayLists(rows: readonly TodayTask[], current: CurrentTask | null, now: number) {
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const byParent = new Map<string, TodayTask[]>();
   for (const row of rows) {
-    if (row.id === currentId || row.scheduledAt === null) continue;
-    const delta = row.scheduledAt - now;
-    if (delta <= 0 || delta > nearest || (next && delta === nearest)) continue;
-    nearest = delta;
+    if (!row.parentId) continue;
+    const children = byParent.get(row.parentId);
+    if (children) children.push(row);
+    else byParent.set(row.parentId, [row]);
+  }
+
+  const trackedParentId =
+    current &&
+    (current.parentId ??
+      byId.get(current.id)?.parentId ??
+      rows.find((row) => row.childIds?.includes(current.id))?.id);
+  const keepsMain = (row: TodayTask) =>
+    !!current && (row.id === current.id || row.id === trackedParentId);
+  const isScheduled = (row: TodayTask) => row.scheduledAt !== null && row.scheduledAt >= now;
+  const mainIds = new Set<string>();
+  // Projected nested rows follow their parent in the manually ordered array. A
+  // future child stays nested under a visible main parent, even if also in Later.
+  const main = rows.filter((row) => {
+    const parent = row.depth > 0 && row.parentId ? byId.get(row.parentId) : undefined;
+    if (!keepsMain(row) && (parent ? !mainIds.has(parent.id) : isScheduled(row))) return false;
+    mainIds.add(row.id);
+    return true;
+  });
+
+  const eligible = (row: TodayTask) => !keepsMain(row) && (!current || row.parentId !== current.id);
+  const scheduled = rows.filter((row) => eligible(row) && isScheduled(row));
+  const carriedIds = new Set(scheduled.map((row) => row.parentId));
+  const scheduledRoots = scheduled.filter((row) => !row.parentId);
+  const carriedRoots = rows.filter(
+    (row) => !row.parentId && carriedIds.has(row.id) && eligible(row) && !isScheduled(row),
+  );
+  const laterRootIds = new Set([...scheduledRoots, ...carriedRoots].map((row) => row.id));
+  const orphans = scheduled.filter((row) => row.parentId && !laterRootIds.has(row.parentId));
+
+  // SP combines these buckets before the stable time sort. Only real Today
+  // children can carry a parent into Later, but any direct child's time can sort it.
+  const ordered = [scheduledRoots, carriedRoots, orphans]
+    .flatMap((bucket, index) =>
+      bucket.map((row) => ({
+        row,
+        index,
+        time: (byParent.get(row.id) ?? []).reduce(
+          (time, child) => Math.min(time, child.scheduledAt ?? Infinity),
+          Math.min(row.scheduledAt ?? Infinity, row.outsideChildTime ?? Infinity),
+        ),
+      })),
+    )
+    .sort(
+      (a, b) =>
+        a.time - b.time ||
+        a.index - b.index ||
+        (a.row.sourceRank ?? Infinity) - (b.row.sourceRank ?? Infinity),
+    );
+
+  const later: TodayTask[] = [];
+  const seen = new Set<string>();
+  function append(row: TodayTask, depth: number) {
+    if (seen.has(row.id)) return;
+    seen.add(row.id);
+    later.push(row.depth === depth ? row : { ...row, depth });
+  }
+  for (const { row } of ordered) {
+    append(row, 0);
+    // Follow the parent's childIds when present, then recover broken/missing
+    // child links from the projected rows rather than lose a Today member.
+    for (const id of row.childIds ?? []) {
+      const child = byId.get(id);
+      if (child?.parentId === row.id) append(child, 1);
+    }
+    for (const child of byParent.get(row.id) ?? []) append(child, 1);
+  }
+  return { main, later };
+}
+
+const REMINDER_WINDOW_MS = 10 * 60_000;
+
+export function taskReminder(rows: readonly TodayTask[], currentId: string | null, now: number) {
+  let next: TodayTask | undefined;
+  let scheduledAt = Infinity;
+  let count = 0;
+  for (const row of rows) {
+    const at = row.scheduledAt;
+    if (row.id === currentId || at === null || row.reminderSuppressed === "started") continue;
+    if (at > now && (row.reminderSuppressed === "until-due" || at - now > REMINDER_WINDOW_MS))
+      continue;
+    count++;
+    if (at >= scheduledAt) continue;
+    scheduledAt = at;
     next = row;
   }
-  return next
-    ? { task: next, label: `${Math.ceil(nearest / 60_000)} 分钟后 · ${next.when} ${next.title}` }
-    : null;
+  if (!next) return null;
+  const due = scheduledAt <= now;
+  const taskLabel = `${next.when} ${next.title}`;
+  return {
+    task: next,
+    scheduledAt,
+    due,
+    label: due ? taskLabel : `${Math.ceil((scheduledAt - now) / 60_000)} 分钟后 · ${taskLabel}`,
+    others: count - 1,
+  };
 }

@@ -1,12 +1,13 @@
 <script setup vapor lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import {
   TODAY_PAGE_ROWS,
   fmtMonthDay,
   fmtTime,
   focusReadout,
   focusReviewMinutes,
-  upcomingTask,
+  taskReminder,
+  todayLists,
   type FocusState,
   type TodayState,
   type TrackerState,
@@ -22,13 +23,30 @@ const props = defineProps<{
 const emit = defineEmits<{
   action: [kind: "done" | "start" | "pause", id?: string];
   review: [startedAt: number, decision: "credit" | "ignore"];
+  schedule: [kind: "snooze" | "clear-time", id: string, scheduledAt: number];
 }>();
 const rows = computed(() => props.today.rows ?? []);
-const page = ref(1);
-const total = computed(() => Math.max(1, Math.ceil(rows.value.length / TODAY_PAGE_ROWS)));
-const currentPage = computed(() => Math.min(page.value, total.value));
+const lists = computed(() => todayLists(rows.value, props.tracker.current, props.now));
+const view = ref<"main" | "later">("main");
+const pages = ref({ main: 1, later: 1 });
+const totals = computed(() => ({
+  main: Math.max(1, Math.ceil(lists.value.main.length / TODAY_PAGE_ROWS)),
+  later: Math.max(1, Math.ceil(lists.value.later.length / TODAY_PAGE_ROWS)),
+}));
+watch(totals, ({ main, later }) => {
+  pages.value.main = Math.min(pages.value.main, main);
+  pages.value.later = Math.min(pages.value.later, later);
+});
+const total = computed(() => totals.value[view.value]);
+const currentPage = computed(() => Math.min(pages.value[view.value], total.value));
 const visible = computed(() =>
-  rows.value.slice((currentPage.value - 1) * TODAY_PAGE_ROWS, currentPage.value * TODAY_PAGE_ROWS),
+  lists.value[view.value].slice(
+    (currentPage.value - 1) * TODAY_PAGE_ROWS,
+    currentPage.value * TODAY_PAGE_ROWS,
+  ),
+);
+const emptyList = computed(() =>
+  props.today.rows === null ? "无法读取待办" : view.value === "main" ? "暂无待办" : "暂无稍后任务",
 );
 const readout = computed(() => focusReadout(props.focus, props.now));
 const review = computed(() => props.focus.review);
@@ -42,7 +60,7 @@ const reviewWindow = computed(() => {
   return `${startDate} ${fmtTime(start)}–${start.toDateString() === end.toDateString() ? "" : `${endDate} `}${fmtTime(end)} · ${focusReviewMinutes(item)} 分钟`;
 });
 const reminder = computed(() =>
-  props.today.ok ? upcomingTask(rows.value, props.tracker.current?.id ?? null, props.now) : null,
+  props.today.ok ? taskReminder(rows.value, props.tracker.current?.id ?? null, props.now) : null,
 );
 const trackingAvailable = computed(() => props.tracker.ok && !props.blocked);
 const restVisible = computed(
@@ -59,7 +77,12 @@ const trackerLabel = computed(() =>
       : "未在计时",
 );
 function turn(delta: number): void {
-  page.value = Math.min(Math.max(currentPage.value + delta, 1), total.value);
+  pages.value[view.value] = Math.min(Math.max(currentPage.value + delta, 1), total.value);
+}
+
+function updateSchedule(kind: "snooze" | "clear-time"): void {
+  const item = reminder.value;
+  if (item) emit("schedule", kind, item.task.id, item.scheduledAt);
 }
 </script>
 
@@ -106,15 +129,30 @@ function turn(delta: number): void {
     >
       休息一下
     </button>
-    <div class="focus-reminder" role="status">
-      <p v-if="reminder"><b>即将开始</b> {{ reminder.label }}</p>
+    <div class="focus-reminder">
+      <div class="focus-reminder-copy" role="status">
+        <template v-if="reminder">
+          <p :title="reminder.label">
+            <b>{{ reminder.due ? "已到开始时间" : "即将开始" }}</b> {{ reminder.label }}
+          </p>
+          <span v-if="reminder.others">另有 {{ reminder.others }} 项</span>
+        </template>
+      </div>
+      <div v-if="reminder" class="focus-reminder-actions">
+        <button type="button" :disabled="blocked" @click="updateSchedule('snooze')">
+          推迟 15 分钟
+        </button>
+        <button type="button" :disabled="blocked" @click="updateSchedule('clear-time')">
+          取消时间
+        </button>
+      </div>
     </div>
   </section>
   <section class="card wide today-list" aria-label="今日待办">
     <table class="rows" :class="{ 'today-page-full': visible.length === TODAY_PAGE_ROWS }">
       <tbody>
         <tr v-if="visible.length === 0">
-          <td class="empty" colspan="5">{{ today.rows === null ? "无法读取待办" : "暂无待办" }}</td>
+          <td class="empty" colspan="5">{{ emptyList }}</td>
         </tr>
         <tr v-for="task in visible" :key="task.id">
           <td>
@@ -126,6 +164,7 @@ function turn(delta: number): void {
           </td>
           <td class="today-title" :class="{ 'today-child': task.depth > 0 }">
             <span :title="task.title">{{ task.title }}</span>
+            <span v-if="task.meta" class="today-task-meta" :title="task.meta">{{ task.meta }}</span>
           </td>
           <td class="today-when">{{ task.when }}</td>
           <td
@@ -149,9 +188,13 @@ function turn(delta: number): void {
         </tr>
       </tbody>
     </table>
-    <nav class="pager" aria-label="翻页">
+    <nav class="pager" aria-label="清单与翻页">
       <button v-if="currentPage > 1" aria-label="上一页" @click="turn(-1)">▲</button>
       <span v-else class="pad" aria-hidden="true"></span>
+      <div class="today-view-switch" role="group" aria-label="今日清单">
+        <button type="button" :aria-pressed="view === 'main'" @click="view = 'main'">待办</button>
+        <button type="button" :aria-pressed="view === 'later'" @click="view = 'later'">稍后</button>
+      </div>
       <span class="page-ind">{{ currentPage }}/{{ total }}</span>
       <button v-if="currentPage < total" aria-label="下一页" @click="turn(1)">▼</button>
       <span v-else class="pad" aria-hidden="true"></span>

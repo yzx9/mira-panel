@@ -1,16 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { focusReadout, taskEffortLabel, upcomingTask } from "./today.ts";
+import { focusReadout, taskEffortLabel, taskReminder, todayLists } from "./today.ts";
+import type { TodayTask } from "./types.ts";
 
 const now = 1_800_000_000_000;
-const task = (id: string, minutes: number) => ({
+const minute = 60_000;
+const task = (id: string, minutes: number | null, extra?: Partial<TodayTask>): TodayTask => ({
   id,
   title: id,
   depth: 0,
-  when: "14:00",
+  when: minutes === null ? "" : "14:00",
   effort: "0m/—",
-  scheduledAt: now + minutes * 60_000,
+  scheduledAt: minutes === null ? null : now + minutes * minute,
+  ...extra,
 });
+const ids = (rows: TodayTask[]) => rows.map((row) => row.id);
+const childOf = (parentId: string) => ({ parentId, depth: 1 });
 
 test("task effort shows minutes, hours, overruns and missing estimates compactly", () => {
   const m = 60_000;
@@ -22,17 +27,116 @@ test("task effort shows minutes, hours, overruns and missing estimates compactly
   assert.equal(taskEffortLabel(-1, Infinity), "—/—");
 });
 
-test("upcoming task window is exclusive at start and inclusive at ten minutes", () => {
-  assert.equal(upcomingTask([task("now", 0), task("later", 11)], null, now), null);
-  assert.equal(upcomingTask([task("boundary", 10)], null, now)?.task.id, "boundary");
-  assert.equal(
-    upcomingTask(
-      [task("later", 9), task("current", 1), task("soon", 2), task("tied", 2)],
-      "current",
-      now,
-    )?.task.id,
-    "soon",
+test("main preserves manual order and a carried parent can appear in both lists", () => {
+  const rows = [
+    task("manual-first", null, { sourceRank: 9 }),
+    task("carried", null, { childIds: ["second", "third", "absent"] }),
+    task("second", 20, childOf("carried")),
+    task("third", null, childOf("carried")),
+    task("boundary", 0, { childIds: ["unscheduled-child"] }),
+    task("unscheduled-child", null, childOf("boundary")),
+    task("manual-last", -1, { sourceRank: 0 }),
+  ];
+  const { main, later } = todayLists(rows, null, now);
+  assert.deepEqual(ids(main), ["manual-first", "carried", "second", "third", "manual-last"]);
+  assert.deepEqual(ids(later), ["boundary", "unscheduled-child", "carried", "second", "third"]);
+  assert.deepEqual(ids(todayLists(rows, null, now + 1).main), ids(rows));
+});
+
+test("later sorts by earliest own or immediate child time, then bucket and upstream order", () => {
+  const rows = [
+    task("scheduled-last", 12, { sourceRank: 9 }),
+    task("orphan", 12, { ...childOf("absent"), sourceRank: 0 }),
+    task("carried", null, { sourceRank: 1, childIds: ["carry-child"] }),
+    task("carry-child", 12, childOf("carried")),
+    task("scheduled-first", 12, { sourceRank: 8 }),
+    task("outside-only", null, { outsideChildTime: now + 3 * minute }),
+    task("outside-sorts", 55, { outsideChildTime: now - minute }),
+    task("past-child-sorts", 60, { childIds: ["past", "future"] }),
+    task("future", 14, childOf("past-child-sorts")),
+    task("past", -2, childOf("past-child-sorts")),
+  ];
+  const { later } = todayLists(rows, null, now);
+  assert.deepEqual(ids(later), [
+    "past-child-sorts",
+    "past",
+    "future",
+    "outside-sorts",
+    "scheduled-first",
+    "scheduled-last",
+    "carried",
+    "carry-child",
+    "orphan",
+  ]);
+  assert.deepEqual(
+    later.map(({ depth }) => depth),
+    [0, 1, 1, 0, 0, 0, 0, 1, 0],
   );
+  assert.equal(rows[1].depth, 1);
+});
+
+test("tracking pins the task and parent in main and excludes only the relevant Later candidates", () => {
+  const rows = [
+    task("parent", 15, { childIds: ["tracked-child", "sibling", "outside"] }),
+    task("tracked-child", 20, childOf("parent")),
+    task("sibling", 21, childOf("parent")),
+    task("other", 22),
+  ];
+  for (const current of [rows[1], { id: "outside", title: "outside", parentId: "parent" }]) {
+    const lists = todayLists(rows, current, now);
+    assert.deepEqual(ids(lists.main), ["parent", "tracked-child", "sibling"]);
+    assert.deepEqual(
+      ids(lists.later),
+      current.id === "outside" ? ["tracked-child", "sibling", "other"] : ["sibling", "other"],
+    );
+    assert.equal(lists.later[0].depth, 0);
+  }
+  const trackingParent = todayLists(rows, rows[0], now);
+  assert.deepEqual(ids(trackingParent.main), ["parent", "tracked-child", "sibling"]);
+  assert.deepEqual(ids(trackingParent.later), ["other"]);
+});
+
+test("reminders include the ten-minute and due boundaries and last past the start time", () => {
+  const start = task("start", 10);
+  assert.equal(taskReminder([start], null, now - 1), null);
+  assert.deepEqual(taskReminder([start], null, now), {
+    task: start,
+    scheduledAt: now + 10 * minute,
+    due: false,
+    label: "10 分钟后 · 14:00 start",
+    others: 0,
+  });
+  assert.equal(taskReminder([start], null, now + 10 * minute - 1)?.label, "1 分钟后 · 14:00 start");
+  assert.equal(taskReminder([start], null, now + 10 * minute)?.due, true);
+  assert.equal(taskReminder([start], null, now + 60 * minute)?.label, "14:00 start");
+});
+
+test("reminders prioritize the earliest due item, retain ties and count only actionable others", () => {
+  const rows = [
+    task("soon", 1),
+    task("tracked", -20),
+    task("started-and-paused", -15, { reminderSuppressed: "started" }),
+    task("due", 0),
+    task("overdue", -5),
+    task("tied", -5),
+    task("too-far", 11),
+    task("no-time", null),
+    task("snoozed", 2, { reminderSuppressed: "until-due" }),
+  ];
+  const reminder = taskReminder(rows, "tracked", now);
+  assert.equal(reminder?.task.id, "overdue");
+  assert.equal(reminder?.due, true);
+  assert.equal(reminder?.others, 3);
+});
+
+test("a snoozed task is silent for all fifteen minutes and a started task stays silent", () => {
+  const snoozed = task("snoozed", 15, { reminderSuppressed: "until-due" });
+  const started = task("paused", 15, { reminderSuppressed: "started" });
+  const rows = [snoozed, started];
+  assert.equal(taskReminder(rows, null, now + 5 * minute), null);
+  assert.equal(taskReminder(rows, null, now + 15 * minute - 1), null);
+  assert.equal(taskReminder(rows, null, now + 15 * minute)?.task.id, "snoozed");
+  assert.equal(taskReminder([started], null, now + 16 * minute), null);
 });
 
 test("focus and break targets remind without capping elapsed time", () => {

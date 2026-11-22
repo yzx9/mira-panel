@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createTaskApi, DispatchCancelled, orderToday, TaskApiError } from "./superProductivity.ts";
+import { fmtDate, fmtTime } from "@mira-panel/shared";
+import {
+  createTaskApi,
+  DispatchCancelled,
+  orderToday,
+  TaskApiError,
+  validScheduledAt,
+} from "./superProductivity.ts";
 
 const fixtureSecret = async (key: string) =>
   key === "SUPER_PRODUCTIVITY_API" ? "https://sp.invalid" : "fixture";
@@ -14,10 +21,11 @@ test("Today follows the saved root and child order, without dropping unsorted or
       task("unsorted"),
       task("b", { scheduledAt, dueWithTime: scheduledAt, notes: "private" }),
       task("child-a", { parentId: "a" }),
-      task("a", { subTaskIds: ["child-b", "child-a"] }),
+      task("a", { subTaskIds: ["child-b", "child-a", "child-a"] }),
       task("orphan", { parentId: "missing" }),
       task("child-b", { parentId: "a" }),
       task("done", { isDone: true }),
+      task("unsorted"),
     ],
     [{ id: "TODAY", taskIds: ["missing", "a", "b", "done", "child-a"] }],
   );
@@ -35,7 +43,135 @@ test("Today follows the saved root and child order, without dropping unsorted or
     ],
   );
   assert.equal(rows[3]?.scheduledAt, scheduledAt);
+  assert.equal(rows[3]?.sourceRank, 1);
+  assert.deepEqual(rows[0]?.childIds, ["child-b", "child-a"]);
+  assert.equal(rows[1]?.parentId, "a");
+  assert.equal(rows[5]?.parentId, "missing");
   assert.equal("notes" in rows[3]!, false);
+});
+
+test("Today projects only usable project, non-virtual tag and deadline metadata", () => {
+  const dueWithTime = 1_800_000_000_000;
+  const deadlineWithTime = dueWithTime + 86_400_000;
+  const deadline = new Date(deadlineWithTime);
+  const { rows, todayStr } = orderToday(
+    [
+      task("dated", {
+        projectId: "p",
+        tagIds: ["TODAY", "tag", "tag", "unknown", null],
+        dueWithTime,
+        deadlineWithTime,
+        deadlineDay: "2026-10-03",
+      }),
+      task("date-only", { deadlineWithTime: 0.5, deadlineDay: "2026-11-21" }),
+      task("no-metadata", {
+        projectId: "unknown",
+        tagIds: ["TODAY", "empty"],
+        dueWithTime,
+        deadlineDay: "2026-11-31",
+      }),
+    ],
+    [
+      { id: "TODAY", title: "Today", taskIds: ["dated"] },
+      { id: "tag", title: " Deep work " },
+      { id: "empty", title: " " },
+      null,
+    ],
+    {
+      projects: [{ id: "p", title: " Project " }],
+      status: { todayStr: "2026-11-20", currentTask: { title: "private current" } },
+    },
+  );
+  assert.equal(todayStr, "2026-11-20");
+  assert.equal(rows?.[0]?.meta, `+Project #Deep work @${fmtDate(deadline)} ${fmtTime(deadline)}`);
+  assert.equal(rows?.[0]?.when, fmtTime(new Date(dueWithTime)));
+  assert.equal(rows?.[1]?.meta, "@2026-11-21");
+  assert.equal(rows?.[2]?.meta, undefined);
+  assert.equal(orderToday([], [], { status: { todayStr: "2026-02-29" } }).todayStr, undefined);
+});
+
+test("Today uses one conditional bulk read for missing direct child times and never exposes other tasks", async () => {
+  const start = 1_800_000_000_000;
+  const reads: string[] = [];
+  const api = createTaskApi(fixtureSecret, async (url, { method }) => {
+    const path = url.pathname + url.search;
+    assert.equal(method, "GET");
+    reads.push(path);
+    const replies: Record<string, unknown> = {
+      "/tasks?tagId=TODAY&includeDone=true": [
+        task("parent", { subTaskIds: ["visible", "done", "outside"] }),
+        task("visible", { parentId: "parent", dueWithTime: start, subTaskIds: ["grandchild"] }),
+        task("done", { parentId: "parent", isDone: true, dueWithTime: start + 2000 }),
+        task("other-parent", { subTaskIds: ["other-child", "broken-parent"] }),
+      ],
+      "/tags": [],
+      "/projects": [],
+      "/status": { todayStr: "2026-11-21" },
+      "/tasks?source=active&includeDone=true": [
+        task("outside", { parentId: "parent", isDone: true, dueWithTime: start + 1000 }),
+        task("grandchild", { parentId: "visible", dueWithTime: start + 500 }),
+        task("other-child", { parentId: "other-parent", dueWithTime: null }),
+        task("broken-parent", { parentId: "unrelated", dueWithTime: start - 100 }),
+        task("private-unrelated", { dueWithTime: start - 200 }),
+      ],
+    };
+    assert.ok(Object.hasOwn(replies, path));
+    return Response.json({ ok: true, data: replies[path] });
+  });
+  const { rows, count, todayStr } = await api.list();
+  assert.equal(todayStr, "2026-11-21");
+  assert.equal(count, 3);
+  assert.deepEqual(
+    rows?.map(({ id }) => id),
+    ["parent", "visible", "other-parent"],
+  );
+  assert.deepEqual(
+    rows?.map((row) => row.outsideChildTime),
+    [start + 1000, start + 500, null],
+  );
+  assert.doesNotMatch(
+    JSON.stringify(rows),
+    /"title":"(?:outside|done|grandchild|other-child|private)/,
+  );
+  assert.deepEqual(reads, [
+    "/tasks?tagId=TODAY&includeDone=true",
+    "/tags",
+    "/projects",
+    "/status",
+    "/tasks?source=active&includeDone=true",
+  ]);
+});
+
+test("Today does not bulk read done children already present in the Today response", async () => {
+  const start = 1_800_000_000_000;
+  const reads: string[] = [];
+  const api = createTaskApi(fixtureSecret, async (url) => {
+    reads.push(url.pathname + url.search);
+    if (url.pathname === "/projects" || url.pathname === "/status") {
+      return new Response(null, { status: 503 });
+    }
+    const data =
+      url.pathname === "/tasks"
+        ? [
+            task("parent", { subTaskIds: ["done"], projectId: "unavailable" }),
+            task("done", {
+              parentId: "parent",
+              isDone: true,
+              dueWithTime: start,
+              subTaskIds: ["missing"],
+            }),
+          ]
+        : [];
+    return Response.json({ ok: true, data });
+  });
+  const today = await api.list();
+  assert.equal(today.todayStr, undefined);
+  assert.equal(today.rows?.[0]?.outsideChildTime, start);
+  assert.equal(today.rows?.[0]?.meta, undefined);
+  assert.equal(
+    reads.some((path) => path.includes("source=active")),
+    false,
+  );
 });
 
 test("Today reports cumulative SP time, not just today's work log", () => {
@@ -85,14 +221,172 @@ test("SP sends only bounded writes, rotates credentials per call, and does not f
     [
       ["GET", "/tasks?tagId=TODAY&includeDone=true"],
       ["GET", "/tags"],
+      ["GET", "/projects"],
+      ["GET", "/status"],
       ["GET", "/task-control/current"],
       ["POST", "/tasks/task_A-1/start"],
       ["PATCH", "/tasks/task_A-1"],
       ["POST", "/task-control/stop"],
     ],
   );
-  assert.equal(calls[4]?.body, '{"isDone":true}');
-  assert.equal(calls[4]?.auth, "Bearer second-fixture");
+  const patch = calls.find((call) => call.method === "PATCH");
+  assert.equal(patch?.body, '{"isDone":true}');
+  assert.equal(patch?.auth, "Bearer second-fixture");
+});
+
+const todayStr = "2026-11-21";
+const scheduledAt = 1_800_000_000_000;
+const snoozedAt = scheduledAt + 15 * 60_000;
+const scheduleTask = task("leaf", {
+  isDone: false,
+  dueWithTime: scheduledAt,
+  dueDay: "2026-11-20",
+  deadlineWithTime: scheduledAt + 86_400_000,
+  deadlineRemindAt: scheduledAt + 86_300_000,
+});
+
+test("SP schedule writes send only the exact start-time change and confirm its acknowledgement", async () => {
+  for (const target of [snoozedAt, null]) {
+    const calls: string[] = [];
+    const api = createTaskApi(fixtureSecret, async (url, { method, headers, body }) => {
+      const call = `${method} ${url.pathname}${url.search}`;
+      calls.push(call);
+      let data: unknown;
+      if (call === "GET /tasks/leaf?source=active") data = scheduleTask;
+      else if (call === "GET /status") data = { todayStr, currentTaskId: "another-task" };
+      else {
+        assert.equal(call, "PATCH /tasks/leaf");
+        assert.equal(headers["Content-Type"], "application/json");
+        assert.equal(
+          body,
+          target === null
+            ? '{"dueWithTime":null,"dueDay":"2026-11-21"}'
+            : `{"dueWithTime":${snoozedAt}}`,
+        );
+        data = {
+          ...scheduleTask,
+          ...(target === null ? { dueDay: todayStr } : {}),
+          dueWithTime: target,
+        };
+      }
+      return Response.json({ ok: true, data });
+    });
+    assert.deepEqual(await api.updateSchedule("leaf", scheduledAt, todayStr, target), {
+      scheduledAt: target,
+      when: target === null ? "" : fmtTime(new Date(target)),
+    });
+    assert.deepEqual(calls, ["GET /tasks/leaf?source=active", "GET /status", "PATCH /tasks/leaf"]);
+  }
+});
+
+test("SP schedule preflight rejects changed, missing, completed, tracking, or cross-day tasks without writing", async () => {
+  const currentStatus = { todayStr };
+  for (const [current, status] of [
+    [scheduleTask, { todayStr: "2026-11-22" }],
+    [scheduleTask, { todayStr: "2026-02-29" }],
+    [scheduleTask, null],
+    [scheduleTask, { todayStr, currentTaskId: "leaf" }],
+    [scheduleTask, { todayStr, currentTask: { id: "leaf" } }],
+    [scheduleTask, { todayStr, trackingOnOtherDevice: { taskId: "leaf" } }],
+    [{ ...scheduleTask, isDone: true }, currentStatus],
+    [{ ...scheduleTask, dueWithTime: scheduledAt - 1 }, currentStatus],
+    [{ ...scheduleTask, id: "other" }, currentStatus],
+    [null, currentStatus],
+    [new Response(null, { status: 404 }), currentStatus],
+  ]) {
+    let writes = 0;
+    const api = createTaskApi(fixtureSecret, async (url, { method }) => {
+      if (method !== "GET") writes++;
+      if (url.pathname === "/status") return Response.json({ ok: true, data: status });
+      if (current instanceof Response) return current;
+      return Response.json({ ok: true, data: current });
+    });
+    assert.equal(await api.updateSchedule("leaf", scheduledAt, todayStr, snoozedAt), "conflict");
+    assert.equal(writes, 0);
+  }
+});
+
+test("SP treats unconfirmed schedule acknowledgements as ambiguous and never replays the write", async () => {
+  for (const [target, acknowledgement] of [
+    [snoozedAt, null],
+    [snoozedAt, { ...scheduleTask, dueWithTime: snoozedAt, id: "other" }],
+    [snoozedAt, scheduleTask],
+    [snoozedAt, { ...scheduleTask, dueWithTime: snoozedAt, deadlineWithTime: null }],
+    [snoozedAt, { ...scheduleTask, dueWithTime: snoozedAt, deadlineRemindAt: 0 }],
+    [null, { ...scheduleTask, dueWithTime: null }],
+    [null, { ...scheduleTask, dueDay: todayStr }],
+    [null, new Response(null, { status: 503 })],
+  ] as const) {
+    let writes = 0;
+    const api = createTaskApi(fixtureSecret, async (url, { method }) => {
+      if (method === "PATCH") {
+        writes++;
+        if (acknowledgement instanceof Response) return acknowledgement;
+        return Response.json({ ok: true, data: acknowledgement });
+      }
+      return Response.json({
+        ok: true,
+        data: url.pathname === "/status" ? { todayStr } : scheduleTask,
+      });
+    });
+    await assert.rejects(api.updateSchedule("leaf", scheduledAt, todayStr, target), {
+      uncertain: true,
+    });
+    assert.equal(writes, 1);
+  }
+});
+
+test("SP schedule guards recheck between preflight reads and after write credentials resolve", async () => {
+  for (const cancelAfter of ["task", "status"] as const) {
+    let allow = true;
+    let preflightComplete = false;
+    let unblock!: () => void;
+    let writeCredentialsStarted!: () => void;
+    const blockCredentials = new Promise<void>((resolve) => (unblock = resolve));
+    const writeCredentials = new Promise<void>((resolve) => (writeCredentialsStarted = resolve));
+    const calls: string[] = [];
+    const api = createTaskApi(
+      async (key) => {
+        if (preflightComplete) {
+          writeCredentialsStarted();
+          await blockCredentials;
+        }
+        return fixtureSecret(key);
+      },
+      async (url, { method }) => {
+        calls.push(`${method} ${url.pathname}`);
+        if (url.pathname === "/status") preflightComplete = true;
+        else if (cancelAfter === "task") allow = false;
+        return Response.json({ ok: true, data: preflightComplete ? { todayStr } : scheduleTask });
+      },
+    );
+    const pending = api.updateSchedule("leaf", scheduledAt, todayStr, snoozedAt, () => allow);
+    if (cancelAfter === "status") {
+      await writeCredentials;
+      allow = false;
+      unblock();
+    }
+    await assert.rejects(pending, DispatchCancelled);
+    assert.deepEqual(
+      calls,
+      cancelAfter === "task" ? ["GET /tasks/leaf"] : ["GET /tasks/leaf", "GET /status"],
+    );
+  }
+});
+
+test("invalid schedule timestamps cannot reach SP", async () => {
+  assert.equal(validScheduledAt(8.64e15), true);
+  const api = createTaskApi(fixtureSecret, async () => assert.fail("Unexpected SP request"));
+  for (const time of [0, -1, 1.1, Number.NaN, Infinity, 8.64e15 + 1, Number.MAX_SAFE_INTEGER]) {
+    assert.equal(validScheduledAt(time), false);
+    await assert.rejects(api.updateSchedule("leaf", time, todayStr, snoozedAt), {
+      uncertain: false,
+    });
+    await assert.rejects(api.updateSchedule("leaf", scheduledAt, todayStr, time), {
+      uncertain: false,
+    });
+  }
+  assert.equal(await api.updateSchedule("leaf", scheduledAt, "2026-11-31", null), "conflict");
 });
 
 test("SP day reads require the same active leaf and a supported millisecond ledger", async () => {

@@ -9,7 +9,10 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { defaultFocusFile, openFocusStore } from "./focusStore.ts";
 
-function fixture(store?: Awaited<ReturnType<typeof openFocusStore>>) {
+function fixture(
+  store?: Awaited<ReturnType<typeof openFocusStore>>,
+  updateSchedule?: Parameters<typeof createFocus>[0]["updateSchedule"],
+) {
   const worklog: [string, number][] = [];
   let now = 0;
   let began = 0;
@@ -32,6 +35,7 @@ function fixture(store?: Awaited<ReturnType<typeof openFocusStore>>) {
   };
   const focus = createFocus({
     store,
+    updateSchedule,
     api: {
       async start(id) {
         starts++;
@@ -127,6 +131,39 @@ function fixture(store?: Awaited<ReturnType<typeof openFocusStore>>) {
     },
   };
 }
+
+test("schedule writes share the action gate without changing focus, and do not survive a relock", async () => {
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const attempts: Array<number | null> = [];
+  const f = fixture(undefined, async (_action, target, mayDispatch) => {
+    await hold;
+    if (!mayDispatch()) return "locked";
+    attempts.push(target);
+    return "ok";
+  });
+  const scheduledAt = 8 * 60_000;
+  f.at(10);
+  const snooze = { kind: "snooze", id: "task", scheduledAt } as const;
+  const pending = f.focus.execute(snooze);
+  assert.equal(f.focus.execute(snooze), pending);
+  assert.equal(await f.focus.execute({ ...snooze, scheduledAt: 9 * 60_000 }), "busy");
+  assert.equal(await f.focus.execute({ kind: "start", id: "task" }), "busy");
+  f.lock();
+  f.unlock();
+  await f.focus.returned();
+  release();
+  assert.equal(await pending, "locked");
+  assert.deepEqual(attempts, []);
+  const before = f.focus.snapshot();
+  assert.equal(await f.focus.execute(snooze), "ok");
+  assert.equal(await f.focus.execute({ ...snooze, kind: "clear-time" }), "ok");
+  assert.deepEqual(attempts, [25 * 60_000, null]);
+  assert.deepEqual(f.focus.snapshot(), before);
+  assert.deepEqual(f.calls(), { starts: 0, stops: 0, done: 0 });
+});
 
 test("an active desktop task starts a local clock once, without restarting the SP timer", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "mira-adopt-focus-"));

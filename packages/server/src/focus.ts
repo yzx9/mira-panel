@@ -42,10 +42,12 @@ function eligibleDuration(review: FocusReview): number | null {
 }
 
 export const IDLE_FOCUS: FocusState = { phase: "idle", startedAt: null, endsAt: null };
+export type ScheduleAction = { kind: "snooze" | "clear-time"; id: string; scheduledAt: number };
 export type TaskAction =
   | { kind: "start" | "done"; id: string }
   | { kind: "pause" }
-  | { kind: "review"; startedAt: number; decision?: "credit" | "ignore" };
+  | { kind: "review"; startedAt: number; decision?: "credit" | "ignore" }
+  | ScheduleAction;
 
 export type ActionResult =
   | "ok"
@@ -55,10 +57,16 @@ export type ActionResult =
   | "uncertain"
   | "refresh-failed"
   | "save-failed"
-  | "credit-conflict";
+  | "credit-conflict"
+  | "schedule-conflict";
 
 interface FocusDeps {
   api: Pick<TaskApi, "start" | "stop" | "done" | "daySpent" | "addTime">;
+  updateSchedule?: (
+    action: ScheduleAction,
+    target: number | null,
+    mayDispatch: () => boolean,
+  ) => Promise<ActionResult>;
   readCurrent: () => Promise<CurrentTask | null>;
   lastCurrent?: () => CurrentTask | null;
   refreshList: (id: string) => Promise<boolean>;
@@ -114,12 +122,16 @@ export function createFocus(deps: FocusDeps) {
     }
   }
 
-  function run(key: string, operation: () => Promise<ActionResult>): Promise<ActionResult> {
+  function run(
+    key: string,
+    operation: () => Promise<ActionResult>,
+    saveFocus = true,
+  ): Promise<ActionResult> {
     operationVersion++;
     const result = Promise.resolve(pending?.result)
       .then(operation, operation)
       .then(async (outcome): Promise<ActionResult> => {
-        return !(await save()) && outcome === "ok" ? "save-failed" : outcome;
+        return saveFocus && !(await save()) && outcome === "ok" ? "save-failed" : outcome;
       })
       .finally(() => {
         if (pending?.result === result) pending = undefined;
@@ -194,7 +206,7 @@ export function createFocus(deps: FocusDeps) {
     return "ok";
   }
 
-  async function execute(action: TaskAction): Promise<ActionResult> {
+  async function execute(action: Exclude<TaskAction, ScheduleAction>): Promise<ActionResult> {
     if (deps.locked()) return "locked";
     if (action.kind === "review") return resolveReview(action);
     if ("id" in action && !(await deps.canSelect(action.id))) return "unavailable";
@@ -352,6 +364,21 @@ export function createFocus(deps: FocusDeps) {
     },
     execute(action: TaskAction): Promise<ActionResult> {
       if (deps.locked()) return Promise.resolve("locked");
+      if ("scheduledAt" in action) {
+        const key = `${action.kind}:${action.id}:${action.scheduledAt}`;
+        if (pending) return pending.key === key ? pending.result : Promise.resolve("busy");
+        const version = unlockVersion;
+        const target = action.kind === "snooze" ? now() + 15 * 60_000 : null;
+        const mayDispatch = () => !deps.locked() && unlockVersion === version;
+        return run(
+          key,
+          async () => {
+            if (!mayDispatch()) return "locked";
+            return (await deps.updateSchedule?.(action, target, mayDispatch)) ?? "unavailable";
+          },
+          false,
+        );
+      }
       const key =
         action.kind === "review"
           ? `review:${action.startedAt}:${action.decision ?? "ignore"}`

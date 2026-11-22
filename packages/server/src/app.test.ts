@@ -59,6 +59,10 @@ async function testApp(
     hub: stubHub,
     focus: {
       async execute(action) {
+        if ("scheduledAt" in action) {
+          focusEvents.push(`${action.kind}:${action.id}:${action.scheduledAt}`);
+          return action.id === "changed" ? "schedule-conflict" : "ok";
+        }
         focusEvents.push(
           action.kind === "review"
             ? `review:${action.startedAt}:${action.decision ?? "ignore"}`
@@ -171,6 +175,39 @@ test("Today aliases the old page and permits only guarded task commands", async 
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { result: "ok" });
   }
+});
+
+test("schedule writes require an unlock, a valid expected occurrence, and the write header", async () => {
+  const { app, focusEvents } = await testApp(["1234"]);
+  const scheduledAt = 1_800_000_000_000;
+  const path = "/api/today/tasks/task-1/snooze";
+  const request = (url: string, value?: unknown, headers = WRITE) =>
+    app.request(url, { method: "POST", headers, body: JSON.stringify(value) });
+  assert.equal((await request(path, { scheduledAt })).status, 403);
+  await request("/api/unlock", { pin: "1234" });
+  assert.equal((await app.request(path, { method: "POST" })).status, 400);
+  for (const value of [
+    undefined,
+    null,
+    {},
+    { scheduledAt: -1 },
+    { scheduledAt: "1800000000000" },
+  ]) {
+    assert.equal((await request(path, value)).status, 400);
+  }
+  assert.equal(
+    (await request("/api/today/tasks/bad%2Fid/clear-time", { scheduledAt })).status,
+    400,
+  );
+  assert.equal((await request(path, { scheduledAt })).status, 200);
+  const conflict = await request("/api/today/tasks/changed/clear-time", { scheduledAt });
+  assert.equal(conflict.status, 409);
+  assert.deepEqual(await conflict.json(), { result: "schedule-conflict" });
+  assert.deepEqual(focusEvents, [
+    "return",
+    `snooze:task-1:${scheduledAt}`,
+    `clear-time:changed:${scheduledAt}`,
+  ]);
 });
 
 test("only an explicit lock or verified Mac goodbye can request a stop", async () => {

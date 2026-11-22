@@ -190,8 +190,12 @@ function updateSchedule(kind: "snooze" | "clear-time"): void {
     </table>
     <aside class="today-controls" aria-label="今日清单导航">
       <div class="today-view-switch" role="group" aria-label="清单类别">
-        <button type="button" :aria-pressed="view === 'main'" @click="view = 'main'">待办</button>
-        <button type="button" :aria-pressed="view === 'later'" @click="view = 'later'">稍后</button>
+        <button type="button" :aria-pressed="view === 'main'" @click="view = 'main'">
+          <span>待办</span>
+        </button>
+        <button type="button" :aria-pressed="view === 'later'" @click="view = 'later'">
+          <span>稍后</span>
+        </button>
       </div>
       <nav class="today-pagination" aria-label="翻页">
         <button type="button" aria-label="上一页" :disabled="currentPage <= 1" @click="turn(-1)">

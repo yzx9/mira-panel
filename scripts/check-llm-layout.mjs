@@ -587,6 +587,18 @@ try {
     assert.equal(bounds.x, arrowBounds.x);
   }
   assert.ok(laterTabBounds.y > mainTabBounds.y + mainTabBounds.height);
+  assert.equal(mainTabBounds.height, 60);
+  assert.equal(laterTabBounds.height, 60);
+  const labelStyles = await tabs.locator("button span").evaluateAll((labels) =>
+    labels.map((label) => {
+      const style = getComputedStyle(label);
+      return [style.writingMode, style.fontSize];
+    }),
+  );
+  assert.deepEqual(labelStyles, [
+    ["vertical-rl", "24px"],
+    ["vertical-rl", "24px"],
+  ]);
   assert.equal((await first.getByRole("button").first().boundingBox()).height, 44);
   const heroBounds = await hero.boundingBox();
   assert.equal(heroBounds.height, 500);

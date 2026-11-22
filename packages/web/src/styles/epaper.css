@@ -850,7 +850,15 @@ main.today-main {
   gap: 8px;
 }
 .today-view-switch button {
-  font-size: 18px;
+  display: grid;
+  place-items: center;
+  min-height: 60px;
+  font-size: 24px;
+}
+.today-view-switch button span {
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  line-height: 1;
 }
 .today-pagination .page-ind {
   font-size: 22px;

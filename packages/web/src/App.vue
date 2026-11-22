@@ -218,6 +218,7 @@ async function postTaskAction(path: string, body?: ReviewRequest | ScheduleReque
     <TodayDetail
       v-else
       :today="state.today"
+      :history="state.todayStats"
       :tracker="state.tracker"
       :focus="state.focus"
       :now="Math.max(clockNow, state.now)"

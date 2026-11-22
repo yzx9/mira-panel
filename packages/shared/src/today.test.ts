@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { focusReadout, taskEffortLabel, taskReminder, todayLists } from "./today.ts";
-import type { TodayTask } from "./types.ts";
+import {
+  focusReadout,
+  taskEffortLabel,
+  taskReminder,
+  todayLists,
+  todaySummaryReadout,
+} from "./today.ts";
+import type { TodayState, TodayStatsState, TodayTask } from "./types.ts";
 
 const now = 1_800_000_000_000;
 const minute = 60_000;
@@ -25,6 +31,38 @@ test("task effort shows minutes, hours, overruns and missing estimates compactly
   assert.equal(taskEffortLabel(999, null), "<1m/—");
   assert.equal(taskEffortLabel(undefined, 60 * m), "—/1h");
   assert.equal(taskEffortLabel(-1, Infinity), "—/—");
+});
+
+test("the summary distinguishes zeros, unestimated work, and expired numbers", () => {
+  const health = { ok: true, stale: false, fetchedAt: "12:00", error: null };
+  const validUntil = now + minute;
+  const today: TodayState = {
+    ...health,
+    count: 2,
+    rows: [],
+    plan: { scheduled: 3, validUntil, estimate: { remainingMs: 0, unestimated: 2 } },
+  };
+  const history: TodayStatsState = {
+    ...health,
+    stale: true,
+    stats: { completed: 0, loggedMs: 0, validUntil },
+  };
+  const values = todaySummaryReadout(today, history, now);
+  assert.deepEqual(
+    values.map(({ value }) => value),
+    ["0", "3", "0m", "—"],
+  );
+  assert.deepEqual(
+    values.map(({ stale }) => stale),
+    [true, false, true, false],
+  );
+  assert.equal(values[1].detail, "项 · 剩 2 项");
+  assert.equal(values[3].detail, "2 项未估时");
+  assert.ok(
+    todaySummaryReadout(today, history, validUntil).every(
+      ({ value, stale }) => value === "—" && !stale,
+    ),
+  );
 });
 
 test("main preserves manual order and a carried parent can appear in both lists", () => {

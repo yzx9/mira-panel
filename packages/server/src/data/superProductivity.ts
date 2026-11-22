@@ -5,18 +5,23 @@ import {
   fmtTime,
   taskEffortLabel,
   type CurrentTask,
+  type TodayPlan,
+  type TodayStats,
   type TodayTask,
 } from "@mira-panel/shared";
 import { panelSecret } from "../secrets.ts";
+import { aggregateTodayStats, estimateRemaining, spWorkday, type Workday } from "./todayStats.ts";
 
 export interface TodayBody {
   rows: TodayTask[] | null;
   count: number | null;
   todayStr?: string | null;
+  plan?: TodayPlan | null;
 }
 
 export interface TaskApi {
   list(): Promise<TodayBody>;
+  stats(mayDispatch: () => boolean): Promise<TodayStats>;
   current(): Promise<CurrentTask | null>;
   start(id: string): Promise<void>;
   stop(mayDispatch?: () => boolean): Promise<void>;
@@ -151,7 +156,7 @@ function todayTaskMap(tasks: unknown) {
 }
 
 type TodayTaskMap = ReturnType<typeof todayTaskMap>;
-type TodayExtras = { projects?: unknown; outsideTasks?: unknown; status?: unknown };
+type TodayExtras = { projects?: unknown; outsideTasks?: unknown; status?: unknown; day?: Workday };
 
 function missingTodayChildren(byId: TodayTaskMap): Set<string> {
   const missing = new Set<string>();
@@ -264,7 +269,20 @@ function projectToday(byId: TodayTaskMap, tags: unknown, extras: TodayExtras): T
   }
   // Broken or missing child links must not hide a Today task.
   for (const id of ids) append(id, 0);
-  return { rows, count: rows.length, ...(todayStr ? { todayStr } : {}) };
+  const { day } = extras;
+  // The list may already report the new day if it crossed a rollover in flight.
+  const plan =
+    day && (!todayStr || todayStr === day.key)
+      ? {
+          scheduled: byId.size,
+          validUntil: day.end,
+          estimate: estimateRemaining(
+            new Map([...outside, ...Array.from(byId, ([id, task]) => [id, task.data] as const)]),
+            rows.map(({ id }) => id),
+          ),
+        }
+      : null;
+  return { rows, count: rows.length, ...(todayStr ? { todayStr } : {}), ...(plan ? { plan } : {}) };
 }
 
 type Transport = (
@@ -386,21 +404,31 @@ export function createTaskApi(secret = panelSecret, request: Transport = directR
     if (!validTaskId(id)) throw new TaskApiError("任务 ID 无效");
     return `/tasks/${encodeURIComponent(id)}`;
   };
+  async function workday() {
+    const now = Date.now();
+    return spWorkday(now, await secret("SUPER_PRODUCTIVITY_DAY_START"));
+  }
   // Optional enrichment failures do not hide the authenticated Today list.
   const enrichment = (path: string) => call(path).catch(() => undefined);
   return {
     async list() {
-      const [tasks, tags, projects, status] = await Promise.all([
+      const [tasks, tags, projects, status, day] = await Promise.all([
         call("/tasks?tagId=TODAY&includeDone=true"),
         call("/tags"),
         enrichment("/projects"),
         enrichment("/status"),
+        workday().catch(() => undefined),
       ]);
       const byId = todayTaskMap(tasks);
       const outsideTasks = missingTodayChildren(byId).size
         ? await enrichment("/tasks?source=active&includeDone=true")
         : undefined;
-      return projectToday(byId, tags, { projects, outsideTasks, status });
+      return projectToday(byId, tags, { projects, outsideTasks, status, day });
+    },
+    async stats(mayDispatch) {
+      const day = await workday();
+      const tasks = await call("/tasks?source=all&includeDone=true", "GET", undefined, mayDispatch);
+      return aggregateTodayStats(tasks, day);
     },
     async current() {
       const task = await call("/task-control/current");

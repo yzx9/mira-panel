@@ -68,7 +68,10 @@ export async function stateFor(
     today: hub.get("today"),
     focus: hub.get("focus"),
   };
-  if (tab === "today") reads.tracker = hub.get("tracker");
+  if (tab === "today") {
+    reads.tracker = hub.get("tracker");
+    if (!isLocked()) reads["today-stats"] = hub.get("today-stats");
+  }
   if (tab === "glm") {
     reads["glm-usage"] = hub.get("glm-usage");
     reads.deepseek = hub.get("deepseek");
@@ -89,7 +92,9 @@ export async function stateFor(
     today:
       tab === "today"
         ? payloadFor("today:full", s.today!)
-        : { ...payloadFor("today:counts", s.today!), rows: null },
+        : { ...payloadFor("today:counts", s.today!), rows: null, plan: null },
+    todayStats:
+      s["today-stats"] && !isLocked() ? payloadFor("today:stats", s["today-stats"]) : null,
     tracker: payloadFor("today:tracker", s.tracker ?? NEVER),
     focus: payloadFor(tab === "today" ? "today:focus" : "today:focus-rail", s.focus!, isLocked()),
     deepseek: payloadFor(

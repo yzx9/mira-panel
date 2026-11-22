@@ -70,6 +70,8 @@ function applyUpdate(s: PanelState, msg: UpdateMsg): PanelState {
       return { ...s, now, today: { ...s.today, ...(msg.data as TopicPayloadMap["today:counts"]) } };
     case "today:full":
       return { ...s, now, today: msg.data as TopicPayloadMap["today:full"] };
+    case "today:stats":
+      return { ...s, now, todayStats: msg.data as TopicPayloadMap["today:stats"] };
     case "today:tracker":
       return { ...s, now, tracker: msg.data as TopicPayloadMap["today:tracker"] };
     case "today:focus":
@@ -102,7 +104,12 @@ export function usePanelState(initial: PanelState, tab: TabId, onLocked?: (v: bo
   let disposed = false;
 
   function activeStale(s: PanelState): boolean {
-    if (s.glm.stale || s.codex.stale || s.today.stale || (tab === "today" && s.tracker.stale))
+    if (
+      s.glm.stale ||
+      s.codex.stale ||
+      s.today.stale ||
+      (tab === "today" && (s.tracker.stale || s.todayStats?.stale))
+    )
       return true;
     return tab === "glm" && (s.glm.usageHealth.stale || s.deepseek.stale || s.tavily.stale);
   }
@@ -112,12 +119,15 @@ export function usePanelState(initial: PanelState, tab: TabId, onLocked?: (v: bo
   }
 
   function updateLock(locked: boolean): void {
-    if (locked) {
-      const { focus } = state.value;
-      if (focus.review) {
-        const { phase, startedAt, endsAt } = focus;
-        state.value = { ...state.value, focus: { phase, startedAt, endsAt } };
-      }
+    const s = state.value;
+    if (locked && (s.focus.review || s.todayStats || s.today.plan)) {
+      const { phase, startedAt, endsAt } = s.focus;
+      state.value = {
+        ...s,
+        focus: { phase, startedAt, endsAt },
+        today: { ...s.today, plan: null },
+        todayStats: null,
+      };
     }
     onLocked?.(locked);
   }

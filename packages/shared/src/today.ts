@@ -1,20 +1,66 @@
-import type { CurrentTask, FocusState, TodayTask } from "./types.ts";
+import { fmtInt } from "./format.ts";
+import type { CurrentTask, FocusState, TodayState, TodayStatsState, TodayTask } from "./types.ts";
 
 export const FOCUS_WORK_MS = 25 * 60_000;
 export const FOCUS_BREAK_MS = 5 * 60_000;
-export const TODAY_PAGE_ROWS = 10;
+export const TODAY_PAGE_ROWS = 8;
+
+function compactDuration(ms: unknown): string {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "—";
+  if (ms > 0 && ms < 60_000) return "<1m";
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 60) return `${minutes}m`;
+  const remainder = minutes % 60;
+  return `${Math.floor(minutes / 60)}h${remainder ? `${remainder}m` : ""}`;
+}
 
 /** SP durations are milliseconds; a zero estimate means no estimate was set. */
 export function taskEffortLabel(spent: unknown, estimate: unknown): string {
-  function compact(ms: unknown): string {
-    if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "—";
-    if (ms > 0 && ms < 60_000) return "<1m";
-    const minutes = Math.floor(ms / 60_000);
-    if (minutes < 60) return `${minutes}m`;
-    const remainder = minutes % 60;
-    return `${Math.floor(minutes / 60)}h${remainder ? `${remainder}m` : ""}`;
-  }
-  return `${compact(spent)}/${estimate === 0 ? "—" : compact(estimate)}`;
+  return `${compactDuration(spent)}/${estimate === 0 ? "—" : compactDuration(estimate)}`;
+}
+
+export function todaySummaryReadout(
+  today: TodayState,
+  history: TodayStatsState | null,
+  now: number,
+) {
+  const plan = today.plan && now < today.plan.validUntil ? today.plan : null;
+  const stats = history?.stats && now < history.stats.validUntil ? history.stats : null;
+  const estimate = plan?.estimate;
+  const unestimated = estimate?.unestimated ?? 0;
+  return [
+    {
+      id: "completed",
+      label: "今日完成",
+      value: stats ? fmtInt(stats.completed) : "—",
+      detail: stats ? "项" : "",
+      stale: !!stats && !!history?.stale,
+    },
+    {
+      id: "scheduled",
+      label: "当前安排",
+      value: plan ? fmtInt(plan.scheduled) : "—",
+      detail: plan && today.count != null ? `项 · 剩 ${fmtInt(today.count)} 项` : "",
+      stale: !!plan && today.stale,
+    },
+    {
+      id: "logged",
+      label: "今日已记",
+      value: compactDuration(stats?.loggedMs),
+      detail: "",
+      stale: stats?.loggedMs != null && !!history?.stale,
+    },
+    {
+      id: "estimate",
+      label: "剩余预计",
+      value:
+        !estimate || (estimate.remainingMs === 0 && unestimated > 0)
+          ? "—"
+          : compactDuration(estimate.remainingMs),
+      detail: unestimated ? `${fmtInt(unestimated)} 项未估时` : "",
+      stale: !!plan && today.stale,
+    },
+  ] as const;
 }
 
 export function focusReadout(focus: FocusState, now: number) {

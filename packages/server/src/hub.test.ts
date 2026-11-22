@@ -56,6 +56,7 @@ function defs(counter: Counter, bodies: Bodies = {}, intervalMs = 15, lockedInte
     "glm-usage": def("glm-usage"),
     codex: def("codex"),
     today: def("today"),
+    "today-stats": def("today-stats"),
     tracker: def("tracker"),
     focus: def("focus"),
     deepseek: def("deepseek"),
@@ -165,6 +166,61 @@ test("subscribe answers hello, then pushes the declared topics only", async () =
   handle.close();
 });
 
+test("Today history stays private and its first failure observes the floor", async (t) => {
+  const lock = fakeLock(true);
+  let reads = 0;
+  const workday = { completed: 3, loggedMs: 60_000, validUntil: Date.now() + 60_000 };
+  const plan = {
+    scheduled: 4,
+    estimate: { remainingMs: 30_000, unestimated: 1 },
+    validUntil: workday.validUntil,
+  };
+  const hub = createHub(
+    "b1",
+    defs(
+      { fetches: 0 },
+      {
+        today: () => ({ count: 1, rows: [], plan }),
+        "today-stats": () => {
+          if (++reads === 1) throw new Error("History unavailable");
+          return workday;
+        },
+      },
+      60_000,
+    ),
+    lock,
+  );
+  const rail = fakeConn();
+  t.after(subscribe(rail, hub, "clock").close);
+  const today = fakeConn();
+  const handle = subscribe(today, hub, "today");
+  t.after(handle.close);
+  assert.equal((await stateFor(hub, "clock", "b1", lock.isLocked)).todayStats, null);
+  assert.equal((await stateFor(hub, "today", "b1", lock.isLocked)).todayStats, null);
+  assert.equal(reads, 0);
+  lock.set(false);
+  const failed = await stateFor(hub, "today", "b1", lock.isLocked);
+  assert.equal(failed.todayStats?.stale, true);
+  assert.equal(failed.todayStats?.stats, null);
+  assert.deepEqual(failed.today.plan, plan);
+  handle.message('{"type":"refresh"}');
+  await waitFor(() => today.sent.some((msg) => msg.type === "ack"));
+  assert.equal(reads, 1);
+  await hub.forceRefresh("today-stats");
+  assert.deepEqual((await stateFor(hub, "today", "b1", lock.isLocked)).todayStats?.stats, workday);
+  const publicState = await stateFor(hub, "clock", "b1", lock.isLocked);
+  assert.equal(publicState.todayStats, null);
+  assert.equal(publicState.today.plan, null);
+  assert.ok(updatesOf(rail).every((msg) => msg.topic !== "today:stats" && !("plan" in msg.data)));
+  assert.ok(updatesOf(today).some((msg) => msg.topic === "today:stats"));
+  lock.set(true);
+  today.sent.length = 0;
+  handle.message('{"type":"refresh"}');
+  await waitFor(() => today.sent.some((msg) => msg.type === "ack"));
+  assert.equal(reads, 2);
+  assert.ok(updatesOf(today).every((msg) => msg.topic !== "today:stats"));
+});
+
 test("the first focus read after boot picks up a live SP task without a task write", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "mira-focus-hub-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -176,6 +232,7 @@ test("the first focus read after boot picks up a live SP task without a task wri
     focusFile: join(dir, "focus.json"),
     api: {
       list: async () => ({ count: 0, rows: [] }),
+      stats: async () => assert.fail("Focus does not request task history"),
       async current() {
         reads++;
         return { id: "external", title: "SP task" };
@@ -206,6 +263,49 @@ const timedTask: TodayTask = {
   meta: "+Project #Tag @18:00",
 };
 const timedToday: TodayBody = { count: 1, rows: [timedTask], todayStr: "2027-01-15" };
+
+test("completion drains a pending history read without waiting for or depending on stats", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "mira-stats-hub-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let finishFirstRead!: () => void;
+  const firstRead = new Promise<void>((resolve) => {
+    finishFirstRead = resolve;
+  });
+  let statsReads = 0;
+  let done = false;
+  const noOtherWrites = async () => assert.fail("Unexpected task action");
+  const { hub, focus } = await createPanelServices("test", fakeLock(false), {
+    focusFile: join(dir, "focus.json"),
+    api: {
+      list: async () => (done ? { count: 0, rows: [] } : timedToday),
+      async stats() {
+        if (++statsReads > 1) throw new Error("History unavailable");
+        await firstRead;
+        return { completed: 0, loggedMs: 0, validUntil: Date.now() + 60_000 };
+      },
+      current: async () => null,
+      start: noOtherWrites,
+      stop: noOtherWrites,
+      done: async () => {
+        done = true;
+      },
+      updateSchedule: noOtherWrites,
+      daySpent: noOtherWrites,
+      addTime: noOtherWrites,
+    },
+  });
+  const pending = hub.get("today-stats");
+  try {
+    assert.equal(await focus.execute({ kind: "done", id: timedTask.id }), "ok");
+    assert.equal(statsReads, 1, "the pre-write history request must finish first");
+  } finally {
+    finishFirstRead();
+  }
+  await pending;
+  await waitFor(() => hub.peek("today-stats")?.stale === true);
+  assert.equal(statsReads, 2);
+  assert.equal(payloadFor("today:stats", await hub.get("today-stats")).stats?.completed, 0);
+});
 
 test("an acknowledged schedule supersedes a pending poll without another fetch", async (t) => {
   let release!: (body: TodayBody) => void;
@@ -558,13 +658,13 @@ test("hello carries the locked level so a reconnecting page self-corrects", asyn
 
 test("an upstream floor absorbs refresh bursts without re-fetching", async (t) => {
   const counter: Counter = { fetches: 0 };
-  // interval 15ms but a 300ms upstream floor on the declared sources
-  // (Today tab reads the rail, list, current task and local timer): bursts inside the
-  // floor must serve cache, the one after it may fetch.
+  // Today declares the rail, list, workday stats, current task and local timer.
+  // Bursts inside the floor must serve cache; the one after it may fetch.
   const made = defs(counter, {}, 15);
   made["glm-quota"].floorMs = 300;
   made.codex.floorMs = 300;
   made.today.floorMs = 300;
+  made["today-stats"].floorMs = 300;
   made.tracker.floorMs = 300;
   made.focus.floorMs = 300;
   const hub = createHub("b1", made);

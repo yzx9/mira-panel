@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFile, mkdir } from "node:fs/promises";
 import { resolve, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { TODAY_PAGE_ROWS } from "@mira-panel/shared";
 import { assemble, tabTitle } from "../packages/server/src/template.ts";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
@@ -53,7 +54,8 @@ const state = {
     creditsBalance: "0",
     resetCredits: 1,
   },
-  today: { ...health, fetchedAt: "18:01", count: 0, rows: [] },
+  today: { ...health, fetchedAt: "18:01", count: 0, rows: [], plan: null },
+  todayStats: null,
   tracker: { ...health, current: null },
   focus: { phase: "idle", startedAt: null, endsAt: null },
   deepseek: {
@@ -164,7 +166,7 @@ async function assertFits(page) {
     const overflow = [
       ...document.querySelectorAll(
         ".llm-card, .usage-dialog, .usage-dialog-content, .llm-preview-column, " +
-          ".focus-card, .focus-reminder, .today-list, .today-view-switch",
+          ".focus-card, .focus-reminder, .today-list, .today-view-switch, .today-summary > div",
       ),
     ]
       .filter((el) => el.scrollHeight > el.clientHeight + 2 || el.scrollWidth > el.clientWidth + 2)
@@ -506,12 +508,12 @@ try {
   const tasks = structuredClone(state);
   tasks.today.rows = Array.from({ length: 11 }, (_, i) => ({
     id: `task-${i + 1}`,
-    title: i === 8 ? "很长的任务标题".repeat(32) : `示例任务 ${i + 1}`,
+    title: i === TODAY_PAGE_ROWS - 1 ? "很长的任务标题".repeat(32) : `示例任务 ${i + 1}`,
     depth: i === 2 || i === 5 ? 1 : 0,
     parentId: i === 2 ? "task-2" : i === 5 ? "task-5" : undefined,
     childIds: i === 1 ? ["task-3"] : i === 4 ? ["task-6"] : undefined,
     meta:
-      i === 8
+      i === TODAY_PAGE_ROWS - 1
         ? "+很长的项目 #细节 ".repeat(32)
         : i === 0 || i === 5
           ? "+面板 #验收 @10-31"
@@ -521,14 +523,35 @@ try {
     effort: i === 5 ? "1h30m/—" : "20m/1h",
   }));
   tasks.today.count = tasks.today.rows.length;
+  tasks.today.plan = {
+    scheduled: 14,
+    validUntil: now + 86_400_000,
+    estimate: { remainingMs: 80 * 60_000, unestimated: 2 },
+  };
+  tasks.todayStats = {
+    ...health,
+    stats: { validUntil: tasks.today.plan.validUntil, completed: 4, loggedMs: 135 * 60_000 },
+  };
   tasks.tracker.current = { id: "task-3", title: "示例任务 3" };
   tasks.focus = { phase: "work", startedAt: now - 12 * 60_000, endsAt: now + 13 * 60_000 };
+  const noJsToday = await openFixture(tasks, { tab: "today", js: false });
+  assert.match(await noJsToday.page.locator(".today-summary").innerText(), /今日已记\s*2h15m/);
+  assert.equal(await noJsToday.page.locator(".today-list tbody tr").count(), TODAY_PAGE_ROWS);
+  await noJsToday.context.close();
   for (const viewport of [
     { width: 1100, height: 825 },
     { width: 1280, height: 720 },
   ]) {
     const scaled = await openFixture(tasks, { ...viewport, tab: "today" });
     await assertFits(scaled.page);
+    assert.equal(await scaled.page.locator(".today-list tbody tr").count(), TODAY_PAGE_ROWS);
+    const scale = viewport.height / 1650;
+    const bottom = (box) => box.y + box.height;
+    const summary = await scaled.page.locator(".today-summary").boundingBox();
+    const table = await scaled.page.locator(".today-list table").boundingBox();
+    const card = await scaled.page.locator(".today-list").boundingBox();
+    assert.ok(Math.abs(table.y - bottom(summary) - 12 * scale) <= 1);
+    assert.ok(Math.abs(bottom(table) - bottom(card)) <= 1);
     await scaled.page.getByRole("button", { name: "稍后", exact: true }).click();
     await scaled.page.getByText("示例任务 6", { exact: true }).waitFor();
     await assertFits(scaled.page);
@@ -540,7 +563,14 @@ try {
   const first = todayPage.page.locator(".today-list tbody tr").first();
   const before = await first.boundingBox();
   const taskRows = todayPage.page.locator(".today-list tbody tr");
-  assert.equal(await taskRows.count(), 10);
+  assert.equal(await taskRows.count(), TODAY_PAGE_ROWS);
+  const summary = todayPage.page.locator(".today-summary");
+  const summaryText = await summary.innerText();
+  assert.match(summaryText, /今日完成\s*4\s*项/);
+  assert.match(summaryText, /当前安排\s*14\s*项 · 剩 11 项/);
+  assert.match(summaryText, /今日已记\s*2h15m/);
+  assert.match(summaryText, /剩余预计\s*1h20m\s*2 项未估时/);
+  assert.equal(await summary.locator('svg[aria-hidden="true"]').count(), 4);
   assert.equal(await first.locator(".today-effort").innerText(), "20m/1h");
   const taskTitle = first.locator(".today-title span").first();
   const taskMeta = first.locator(".today-task-meta");
@@ -558,8 +588,10 @@ try {
   assert.ok(Math.max(...heights) - Math.min(...heights) <= 1);
   const last = await taskRows.last().boundingBox();
   const list = await todayPage.page.locator(".today-list").boundingBox();
-  assert.ok(list.height >= 10 * 110 && list.y + list.height < 1650);
-  assert.equal(before.y, list.y);
+  const summaryBounds = await summary.boundingBox();
+  assert.ok(list.height >= TODAY_PAGE_ROWS * 110 + 136 && list.y + list.height < 1650);
+  assert.equal(summaryBounds.y, list.y);
+  assert.equal(before.y - (summaryBounds.y + summaryBounds.height), 12);
   assert.equal(before.x, list.x + 24);
   assert.ok(Math.abs(list.y + list.height - last.y - last.height) <= 1);
   const controls = todayPage.page.locator(".today-controls");
@@ -626,9 +658,10 @@ try {
   await screenshot(todayPage.page, "today-with-reminder");
   await todayPage.page.getByRole("button", { name: "下一页", exact: true }).click();
   assert.match(await todayPage.page.locator(".page-ind").innerText(), /2\/2/);
-  assert.equal(await taskRows.count(), 1);
+  assert.equal(await taskRows.count(), tasks.today.rows.length - TODAY_PAGE_ROWS);
   assert.equal((await first.boundingBox()).height, 110);
-  assert.equal((await first.boundingBox()).y, list.y);
+  assert.equal((await first.boundingBox()).y, before.y);
+  assert.equal(await summary.innerText(), summaryText);
   assert.deepEqual(await pager.boundingBox(), pagerBounds);
   assert.equal(await nextPageButton.isVisible(), true);
   assert.equal(await nextPageButton.isDisabled(), true);
@@ -649,8 +682,28 @@ try {
     () => document.querySelector(".rail-notice").textContent === "",
   );
   assert.equal(await todayPage.page.getByText("已完成", { exact: true }).count(), 0);
-  const after = { ...tasks.today, count: 1, rows: [tasks.today.rows[1]] };
+  const after = {
+    ...tasks.today,
+    count: 1,
+    rows: [tasks.today.rows[1]],
+    plan: { ...tasks.today.plan, estimate: { remainingMs: 600_000, unestimated: 0 } },
+  };
+  await nextPageButton.click();
   todayPage.send({ type: "update", topic: "today:full", now, data: after });
+  await summary.getByText("10m", { exact: true }).waitFor();
+  assert.equal(await todayPage.page.locator(".page-ind").innerText(), "1/1");
+  todayPage.send({
+    type: "update",
+    topic: "today:stats",
+    now,
+    data: {
+      ...tasks.todayStats,
+      stale: true,
+      stats: { ...tasks.todayStats.stats, completed: 5 },
+    },
+  });
+  await summary.locator('[data-metric="completed"]').getByText("5", { exact: true }).waitFor();
+  assert.equal(await summary.locator(".today-summary-stale").count(), 2);
   await todayPage.page
     .getByRole("button", { name: "完成 示例任务 1", exact: true })
     .waitFor({ state: "detached" });
@@ -722,22 +775,38 @@ try {
   assert.deepEqual(todayPage.errors, []);
   await todayPage.context.close();
 
-  for (const count of [0, 9, 10]) {
+  for (const count of [0, TODAY_PAGE_ROWS - 1, TODAY_PAGE_ROWS]) {
     const fixture = structuredClone(tasks);
     fixture.today.rows = fixture.today.rows.slice(0, count);
     fixture.today.count = count;
+    if (count === 0) {
+      fixture.today.plan = {
+        ...fixture.today.plan,
+        scheduled: 0,
+        estimate: { remainingMs: 0, unestimated: 0 },
+      };
+      fixture.todayStats.stats = { ...fixture.todayStats.stats, completed: 0, loggedMs: 0 };
+    }
     const view = await openFixture(fixture, { tab: "today" });
     const rows = view.page.locator(".today-list tbody tr");
     assert.equal(await rows.count(), Math.max(count, 1));
-    assert.equal((await rows.first().boundingBox()).y, list.y);
+    assert.equal((await rows.first().boundingBox()).y, before.y);
     for (const name of ["上一页", "下一页"]) {
       const arrow = view.page.getByRole("button", { name, exact: true });
       assert.equal(await arrow.isVisible(), true);
       assert.equal(await arrow.isDisabled(), true);
     }
-    if (count < 10) {
+    if (count < TODAY_PAGE_ROWS) {
       assert.equal((await rows.first().boundingBox()).height, 110);
-      if (count === 0) assert.equal(await rows.first().innerText(), "暂无待办");
+      if (count === 0) {
+        assert.equal(await rows.first().innerText(), "暂无待办");
+        assert.deepEqual(await view.page.locator(".today-summary dd b").allTextContents(), [
+          "0",
+          "0",
+          "0m",
+          "0m",
+        ]);
+      }
     } else {
       const lastRow = await rows.last().boundingBox();
       assert.ok(Math.abs(lastRow.y + lastRow.height - list.y - list.height) <= 1);
@@ -748,6 +817,19 @@ try {
   }
 
   const minute = 60_000;
+  const wideMetrics = structuredClone(tasks);
+  wideMetrics.today.count = 1234;
+  wideMetrics.today.plan.scheduled = 4321;
+  wideMetrics.today.plan.estimate = { remainingMs: (123 * 60 + 45) * 60_000, unestimated: 123 };
+  const widthCheck = await openFixture(wideMetrics, { tab: "today", width: 1100, height: 825 });
+  await assertFits(widthCheck.page);
+  assert.match(
+    await widthCheck.page.locator(".today-summary").innerText(),
+    /123h45m\s*123 项未估时/,
+  );
+  assert.deepEqual(widthCheck.errors, []);
+  await widthCheck.context.close();
+
   const planning = structuredClone(state);
   const manualRows = tasks.today.rows.map((row) => ({ ...row, scheduledAt: null, when: "" }));
   const futureRows = Array.from({ length: 12 }, (_, i) => {
@@ -793,7 +875,7 @@ try {
   assert.equal(await todo.getAttribute("aria-pressed"), "true");
   await nextPage.click();
   assert.equal(await pageIndex.innerText(), "2/2");
-  assert.match(await nextMain.innerText(), /示例任务 11/);
+  assert.match(await nextMain.innerText(), new RegExp(`示例任务 ${TODAY_PAGE_ROWS + 1}`));
   await later.click();
   assert.equal(await later.getAttribute("aria-pressed"), "true");
   assert.equal(await pageIndex.innerText(), "1/2");
@@ -802,10 +884,10 @@ try {
   await assertFits(plannerPage);
   await screenshot(plannerPage, "today-later");
   await nextPage.click();
-  assert.match(await nextMain.innerText(), /预约 11/);
+  assert.match(await nextMain.innerText(), new RegExp(`预约 ${TODAY_PAGE_ROWS + 1}`));
   await todo.click();
   assert.equal(await pageIndex.innerText(), "2/2");
-  assert.match(await nextMain.innerText(), /示例任务 11/);
+  assert.match(await nextMain.innerText(), new RegExp(`示例任务 ${TODAY_PAGE_ROWS + 1}`));
 
   updatePlanning(planningRows, now + minute);
   await reminder.getByText("即将开始", { exact: true }).waitFor();
@@ -818,7 +900,7 @@ try {
   assert.match(await reminder.innerText(), /18:11 预约 1[\s\S]*另有 1 项/);
   await later.click();
   assert.equal(await pageIndex.innerText(), "2/2");
-  assert.match(await nextMain.innerText(), /预约 11/);
+  assert.match(await nextMain.innerText(), new RegExp(`预约 ${TODAY_PAGE_ROWS + 1}`));
   await assertFits(plannerPage);
   await screenshot(plannerPage, "today-due-reminder");
   updatePlanning(planningRows, snoozeAt);
@@ -878,7 +960,7 @@ try {
   await plannerPage.waitForFunction(
     () => !document.querySelector('[aria-label="完成 预约 2"]').disabled,
   );
-  const shortened = clearedRows.slice(0, -2);
+  const shortened = clearedRows.slice(0, manualRows.length + 1 + TODAY_PAGE_ROWS);
   updatePlanning(shortened, resumedAt - 1);
   await plannerCount.getByText(new RegExp(`^${shortened.length}\\s*项$`)).waitFor();
   assert.equal(await reminder.innerText(), "");

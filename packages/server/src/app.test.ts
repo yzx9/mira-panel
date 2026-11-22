@@ -28,7 +28,7 @@ const stubHub = {
   peek: () => null,
   forceRefresh: () => Promise.resolve(NEVER),
   touch: () => undefined,
-  dump: () => ({}),
+  dump: () => ({ today: NEVER, "today-stats": NEVER, tracker: NEVER, focus: NEVER, tavily: NEVER }),
   attach: () => ({ message: () => undefined, close: () => undefined }),
 } as unknown as Hub;
 
@@ -90,6 +90,13 @@ async function testApp(
 }
 
 const WRITE = { "X-Panel-Write": "1", "Content-Type": "application/json" };
+
+test("raw diagnostics omit all task caches and workday aggregates", async () => {
+  const { app } = await testApp(null);
+  const res = await app.request("/api/raw");
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { sources: { tavily: NEVER }, client: null });
+});
 
 test("lock/unlock routes enforce the write header and the PIN", async () => {
   const { app } = await testApp(["1234"]);

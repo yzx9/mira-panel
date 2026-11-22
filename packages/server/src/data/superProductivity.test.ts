@@ -8,9 +8,12 @@ import {
   TaskApiError,
   validScheduledAt,
 } from "./superProductivity.ts";
+import { spWorkday } from "./todayStats.ts";
 
-const fixtureSecret = async (key: string) =>
-  key === "SUPER_PRODUCTIVITY_API" ? "https://sp.invalid" : "fixture";
+const fixtureSecret = async (key: string) => {
+  if (key === "SUPER_PRODUCTIVITY_API") return "https://sp.invalid";
+  return key === "SUPER_PRODUCTIVITY_TOKEN" ? "fixture" : null;
+};
 
 const task = (id: string, fields: object = {}) => ({ id, title: id, ...fields });
 
@@ -140,6 +143,55 @@ test("Today uses one conditional bulk read for missing direct child times and ne
     "/status",
     "/tasks?source=active&includeDone=true",
   ]);
+});
+
+test("Today estimates unscheduled children and requests history separately", async (t) => {
+  const now = +new Date(2026, 10, 22, 12);
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const day = spWorkday(now, null);
+  const reads: string[] = [];
+  const responses: Record<string, unknown> = {
+    "/tasks?tagId=TODAY&includeDone=true": [
+      task("parent", { subTaskIds: ["child"], timeEstimate: 100_000 }),
+      task("done", { isDone: true }),
+      task("parent", { subTaskIds: ["child"], timeEstimate: 100_000 }),
+    ],
+    "/tags": [],
+    "/projects": [],
+    "/status": { todayStr: day.key },
+    "/tasks?source=active&includeDone=true": [
+      task("child", { parentId: "parent", timeEstimate: 180_000, timeSpent: 60_000 }),
+    ],
+    "/tasks?source=all&includeDone=true": [
+      task("archived", { isDone: true, doneOn: now, timeSpentOnDay: { [day.key]: 60_000 } }),
+    ],
+  };
+  const api = createTaskApi(fixtureSecret, async (url, { method }) => {
+    assert.equal(method, "GET");
+    const route = url.pathname + url.search;
+    reads.push(route);
+    assert.ok(Object.hasOwn(responses, route));
+    return Response.json({ ok: true, data: responses[route] });
+  });
+  const { count, plan } = await api.list();
+  assert.equal(count, 1);
+  assert.deepEqual(plan, {
+    scheduled: 2,
+    validUntil: day.end,
+    estimate: { remainingMs: 120_000, unestimated: 0 },
+  });
+  assert.ok(reads.every((route) => !route.includes("source=all")));
+  await assert.rejects(
+    api.stats(() => false),
+    DispatchCancelled,
+  );
+  assert.ok(reads.every((route) => !route.includes("source=all")));
+  assert.deepEqual(await api.stats(() => true), {
+    validUntil: day.end,
+    completed: 1,
+    loggedMs: 60_000,
+  });
+  assert.equal(reads.at(-1), "/tasks?source=all&includeDone=true");
 });
 
 test("Today does not bulk read done children already present in the Today response", async () => {

@@ -28,6 +28,7 @@ import {
   type TabId,
   type TopicId,
   type TopicPayloadMap,
+  type TodayStats,
 } from "@mira-panel/shared";
 
 import { fetchDeepSeekBalance } from "./data/deepseek.ts";
@@ -53,6 +54,7 @@ export type SourceName =
   | "glm-usage"
   | "codex"
   | "today"
+  | "today-stats"
   | "tracker"
   | "focus"
   | "deepseek"
@@ -92,6 +94,7 @@ const TOPIC_SOURCE: Record<TopicId, SourceName> = {
   "codex:rail": "codex",
   "today:full": "today",
   "today:counts": "today",
+  "today:stats": "today-stats",
   "today:tracker": "tracker",
   "today:focus": "focus",
   "today:focus-rail": "focus",
@@ -100,7 +103,12 @@ const TOPIC_SOURCE: Record<TopicId, SourceName> = {
 };
 
 function privateTodayTopic(topic: TopicId): boolean {
-  return topic === "today:full" || topic === "today:tracker" || topic === "today:focus";
+  return (
+    topic === "today:full" ||
+    topic === "today:stats" ||
+    topic === "today:tracker" ||
+    topic === "today:focus"
+  );
 }
 
 function sourcesOf(topics: Iterable<TopicId>): Set<SourceName> {
@@ -166,8 +174,15 @@ function projectImpl(topic: TopicId, s: AnySourceState, locked: boolean): TopicP
       return { ...health, count: (s.payload as TodayBody | null)?.count ?? null };
     case "today:full": {
       const body = s.payload as TodayBody | null;
-      return { ...health, count: body?.count ?? null, rows: body?.rows ?? null };
+      return {
+        ...health,
+        count: body?.count ?? null,
+        rows: body?.rows ?? null,
+        plan: body?.plan ?? null,
+      };
     }
+    case "today:stats":
+      return { ...health, stats: locked ? null : (s.payload as TodayStats | null) };
     case "today:tracker":
       return { ...health, current: (s.payload as CurrentTask | null) ?? null };
     case "today:focus":
@@ -298,6 +313,11 @@ export function createHub(
       if (focus.last) broadcastState("focus", focus.last);
       void tick(focus);
     }
+    const stats = runs["today-stats"];
+    if (!lockedNow && stats.subs.size) {
+      if (stats.last) broadcastState("today-stats", stats.last);
+      void readWithinFloor(stats);
+    }
     for (const name of Object.keys(runs) as SourceName[]) arm(runs[name]);
   });
 
@@ -357,7 +377,28 @@ export function createHub(
     broadcastState("today", run.last);
   }
 
+  function mayRead(run: Run): boolean {
+    return run.name !== "today-stats" || !lock.isLocked();
+  }
+
+  function readWithinFloor(run: Run): Promise<AnySourceState> {
+    if (mayRead(run) && run.last && Date.now() - run.at < floorOf(run)) {
+      return Promise.resolve(run.last);
+    }
+    return tick(run);
+  }
+
   function tick(run: Run): Promise<AnySourceState> {
+    if (!mayRead(run)) {
+      return Promise.resolve({
+        ok: false,
+        stale: false,
+        error: null,
+        fetchedAt: "—",
+        fetchedDate: "",
+        payload: run.def.empty(),
+      });
+    }
     if (run.inflight) return run.inflight;
     const revision = run.revision;
     run.inflight = (async (): Promise<AnySourceState> => {
@@ -400,10 +441,13 @@ export function createHub(
           fetchedDate: previous?.fetchedDate ?? "",
           payload: previous?.payload ?? run.def.empty(),
         };
-        // Cache the stale shape only when there were numbers to keep — a
-        // source that never succeeded stays uncached so reads keep retrying
-        // (same TTL semantics the data layers had).
-        if (previous || run.name === "today" || run.name === "tracker") {
+        // Keep first-failure states for the SP sources behind their cadence.
+        if (
+          previous ||
+          run.name === "today" ||
+          run.name === "today-stats" ||
+          run.name === "tracker"
+        ) {
           run.last = state;
           run.at = Date.now();
         }
@@ -435,9 +479,18 @@ export function createHub(
   }
 
   function arm(run: Run): void {
-    clearInterval(run.timer);
+    if (run.name === "today-stats") clearTimeout(run.timer);
+    else clearInterval(run.timer);
     run.timer = undefined;
-    if (run.subs.size === 0) return; // nobody listens -> no timer, no upstream
+    if (run.subs.size === 0 || !mayRead(run)) return;
+    if (run.name === "today-stats") {
+      // Anchor the next history scan to the cache fill, not the subscribe time.
+      const delay = run.last
+        ? Math.max(0, run.at + floorOf(run) - Date.now())
+        : effectiveInterval(run);
+      run.timer = setTimeout(() => void readWithinFloor(run).then(() => arm(run)), delay);
+      return;
+    }
     run.timer = setInterval(() => void tick(run), effectiveInterval(run));
   }
 
@@ -505,9 +558,7 @@ export function createHub(
       broadcastState("today", run.last);
     },
     get(source) {
-      const run = runs[source];
-      if (run.last && Date.now() - run.at < floorOf(run)) return Promise.resolve(run.last);
-      return tick(run);
+      return readWithinFloor(runs[source]);
     },
     peek(source) {
       return runs[source].last ?? null;
@@ -558,10 +609,7 @@ export function createHub(
                 const run = runs[TOPIC_SOURCE[topic]];
                 if (run.last) sendTopic(conn, topic, run.last, Date.now());
               }
-              for (const source of sourcesOf(conn.topics)) {
-                const run = runs[source];
-                if (!run.last || Date.now() - run.at >= floorOf(run)) void tick(run);
-              }
+              for (const source of sourcesOf(conn.topics)) void readWithinFloor(runs[source]);
               break;
             }
             case "refresh": {
@@ -569,14 +617,7 @@ export function createHub(
                 // Floor-gated: within the no-touch window the cache IS the
                 // answer — a burst of refreshes (or unlock/lock cycling)
                 // acks without touching the upstream.
-                await Promise.all(
-                  [...sourcesOf(conn.topics)].map((s) => {
-                    const run = runs[s];
-                    return run.last && Date.now() - run.at < floorOf(run)
-                      ? Promise.resolve(run.last)
-                      : tick(run);
-                  }),
-                );
+                await Promise.all([...sourcesOf(conn.topics)].map((s) => readWithinFloor(runs[s])));
                 send({ type: "ack" });
               })();
               break;
@@ -620,7 +661,9 @@ export async function createPanelServices(
     },
     async refreshList(id) {
       const list = payloadFor("today:full", await hub.forceRefresh("today"));
-      return list.ok && list.rows?.some((row) => row.id === id) === false;
+      const confirmed = list.ok && list.rows?.some((row) => row.id === id) === false;
+      if (confirmed) void hub.forceRefresh("today-stats");
+      return confirmed;
     },
     async refreshEffort() {
       await hub.forceRefresh("today");
@@ -692,7 +735,13 @@ export async function createPanelServices(
         intervalMs: MIN,
         lockedIntervalMs: 10 * MIN,
         fetch: api.list,
-        empty: () => ({ count: null, rows: null }),
+        empty: () => ({ count: null, rows: null, plan: null }),
+      },
+      "today-stats": {
+        intervalMs: MIN,
+        lockedIntervalMs: 10 * MIN,
+        fetch: () => api.stats(() => !lockView.isLocked()),
+        empty: () => null,
       },
       tracker: {
         intervalMs: 15_000,

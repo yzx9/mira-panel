@@ -193,7 +193,9 @@ export function createApp(deps: AppDeps): Hono {
     const nowLocked = deps.lock.isLocked();
     if (nowLocked && tab !== "clock") return c.redirect("/");
     if (nowLocked) state.focus = IDLE_FOCUS;
-    return c.html(await deps.renderPage(tab, state, nowLocked, deps.lock.pinConfigured()));
+    const html = await deps.renderPage(tab, state, nowLocked, deps.lock.pinConfigured());
+    if (tab !== "clock" && deps.lock.isLocked()) return c.redirect("/");
+    return c.html(html);
   };
   const clockPage = page("clock");
   app.get("/", clockPage);
@@ -207,7 +209,13 @@ export function createApp(deps: AppDeps): Hono {
   // /api/state poll is gone with the poll itself — the panel's steady-state
   // transport is the /ws socket (ws.ts).
   app.get("/api/raw", (c) => {
-    const { today: _today, tracker: _tracker, focus: _focus, ...sources } = deps.hub.dump();
+    const {
+      today: _today,
+      "today-stats": _stats,
+      tracker: _tracker,
+      focus: _focus,
+      ...sources
+    } = deps.hub.dump();
     return c.json({ sources, client: deps.clientInfo() });
   });
 

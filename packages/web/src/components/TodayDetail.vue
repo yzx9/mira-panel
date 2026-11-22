@@ -10,11 +10,14 @@ import {
   todayLists,
   type FocusState,
   type TodayState,
+  type TodayStatsState,
   type TrackerState,
 } from "@mira-panel/shared";
+import TodaySummary from "./TodaySummary.vue";
 
 const props = defineProps<{
   today: TodayState;
+  history: TodayStatsState | null;
   tracker: TrackerState;
   focus: FocusState;
   now: number;
@@ -149,6 +152,7 @@ function updateSchedule(kind: "snooze" | "clear-time"): void {
     </div>
   </section>
   <section class="card wide today-list" aria-label="今日待办">
+    <TodaySummary :today="today" :history="history" :now="now" />
     <table class="rows" :class="{ 'today-page-full': visible.length === TODAY_PAGE_ROWS }">
       <tbody>
         <tr v-if="visible.length === 0">

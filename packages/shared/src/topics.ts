@@ -18,6 +18,7 @@ import type {
   TavilyState,
   UsageSummary,
   TodayState,
+  TodayStatsState,
   TrackerState,
   FocusState,
 } from "./types.ts";
@@ -28,8 +29,9 @@ export type TopicId =
   | "glm:usage" // today's model/tool usage (GLM tab only)
   | "codex:full" // subscription rate-limit windows (LLM tab card)
   | "codex:rail" // weekly window only — the rail preview on other tabs
-  | "today:full" // count + hand-ordered rows
+  | "today:full" // plan and hand-ordered rows
   | "today:counts" // count only — the rail preview on other tabs
+  | "today:stats" // workday aggregates, never raw history
   | "today:tracker"
   | "today:focus" // full focus state, including the review's task title
   | "today:focus-rail" // timer and review interval, no task title
@@ -49,7 +51,7 @@ export const TOPICS_FOR_TAB: Record<TabId, readonly TopicId[]> = {
     "deepseek",
     "tavily",
   ],
-  today: ["glm:rail", "codex:rail", "today:full", "today:tracker", "today:focus"],
+  today: ["glm:rail", "codex:rail", "today:full", "today:stats", "today:tracker", "today:focus"],
 };
 
 // ------------------------------------------------------------ payloads
@@ -82,10 +84,11 @@ export interface TopicPayloadMap {
   "codex:full": CodexState;
   "codex:rail": CodexRailPayload;
   "today:full": TodayState;
+  "today:stats": TodayStatsState;
   "today:tracker": TrackerState;
   "today:focus": FocusState;
   "today:focus-rail": FocusState;
-  "today:counts": Omit<TodayState, "rows">;
+  "today:counts": Health & Pick<TodayState, "count">;
   deepseek: DeepSeekState;
   tavily: TavilyState;
 }

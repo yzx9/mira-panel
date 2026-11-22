@@ -14,6 +14,7 @@ export interface PanelState {
   glm: GlmState;
   codex: CodexState;
   today: TodayState;
+  todayStats: TodayStatsState | null;
   tracker: TrackerState;
   focus: FocusState;
   deepseek: DeepSeekState;
@@ -128,9 +129,31 @@ export interface TodayTask extends CurrentTask {
   reminderSuppressed?: "until-due" | "started";
 }
 
+export interface TodayPlan {
+  scheduled: number;
+  validUntil: number;
+  estimate: TodayEstimate;
+}
+
+export interface TodayEstimate {
+  remainingMs: number;
+  unestimated: number;
+}
+
 export interface TodayState extends Health {
   count: number | null;
   rows: TodayTask[] | null;
+  plan: TodayPlan | null;
+}
+
+export interface TodayStats {
+  validUntil: number;
+  completed: number;
+  loggedMs: number | null;
+}
+
+export interface TodayStatsState extends Health {
+  stats: TodayStats | null;
 }
 
 export interface TrackerState extends Health {

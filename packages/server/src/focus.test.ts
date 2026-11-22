@@ -12,6 +12,7 @@ import { defaultFocusFile, openFocusStore } from "./focusStore.ts";
 function fixture(
   store?: Awaited<ReturnType<typeof openFocusStore>>,
   updateSchedule?: Parameters<typeof createFocus>[0]["updateSchedule"],
+  completionApi?: Partial<Pick<Parameters<typeof createFocus>[0]["api"], "done" | "undoDone">>,
 ) {
   const worklog: [string, number][] = [];
   let now = 0;
@@ -53,7 +54,12 @@ function fixture(
       },
       async done() {
         done++;
+        return done;
       },
+      async undoDone() {
+        return "restored";
+      },
+      ...completionApi,
       async daySpent() {
         return baseline;
       },
@@ -131,6 +137,103 @@ function fixture(
     },
   };
 }
+
+async function complete(f: ReturnType<typeof fixture>, id = "task") {
+  const response = await f.focus.execute({ kind: "done", id });
+  assert.ok(typeof response === "object" && response.result === "ok");
+  return { kind: "undo-done" as const, id, undoToken: response.undoToken };
+}
+
+test("completion receipts are per occurrence and task, single use, and private to the winning write", async () => {
+  const calls: [string, number][] = [];
+  const f = fixture(undefined, undefined, {
+    async undoDone(id, marker) {
+      calls.push([id, marker]);
+      return "restored";
+    },
+  });
+  const pending = complete(f, "A");
+  assert.equal(await f.focus.execute({ kind: "done", id: "A" }), "busy");
+  const old = await pending;
+  const a = await complete(f, "A");
+  const b = await complete(f, "B");
+  for (const action of [old, { ...a, id: "B" }, { ...b, undoToken: "unknown" }]) {
+    assert.equal(await f.focus.execute(action), "undo-conflict");
+  }
+  const undo = f.focus.execute(a);
+  assert.equal(await f.focus.execute(a), "busy");
+  assert.equal(await undo, "ok");
+  assert.equal(await f.focus.execute(a), "undo-conflict");
+  assert.equal(await f.focus.execute(b), "ok");
+  assert.deepEqual(calls, [
+    ["A", 2],
+    ["B", 3],
+  ]);
+});
+
+test("expiry and lock generations reject receipts before and during undo preflight", async () => {
+  for (const when of ["before", "in-flight"]) {
+    for (const reason of ["expired", "relocked"]) {
+      let enter!: () => void, resume!: () => void;
+      const started = new Promise<void>((resolve) => {
+        enter = resolve;
+      });
+      const release = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      let attempts = 0;
+      const f = fixture(undefined, undefined, {
+        async undoDone(_id, _marker, mayDispatch) {
+          attempts++;
+          enter();
+          await release;
+          if (!mayDispatch()) throw new DispatchCancelled();
+          return assert.fail("Stale undo reached SP");
+        },
+      });
+      const action = await complete(f);
+      const invalidate = async () => {
+        if (reason === "expired") f.at(0.25);
+        else {
+          f.lock();
+          if (when === "before") assert.equal(await f.focus.execute(action), "locked");
+          f.unlock();
+          await f.focus.returned();
+        }
+      };
+      if (when === "before") await invalidate();
+      const result = f.focus.execute(action);
+      if (when === "in-flight") {
+        await started;
+        await invalidate();
+      }
+      resume();
+      assert.equal(
+        await result,
+        when === "in-flight" && reason === "relocked" ? "locked" : "undo-conflict",
+      );
+      assert.equal(attempts, when === "before" ? 0 : 1);
+    }
+  }
+});
+
+test("unverified restorations and ambiguous writes are not acknowledged or replayed", async () => {
+  for (const failure of ["task", "list", "timeout"]) {
+    const f = fixture(undefined, undefined, {
+      async undoDone() {
+        if (failure === "timeout") throw new TaskApiError("timeout", true);
+        return failure === "task" ? "unverified" : "restored";
+      },
+    });
+    const undo = await complete(f);
+    if (failure === "list") f.failReadback();
+    assert.equal(
+      await f.focus.execute(undo),
+      failure === "timeout" ? "uncertain" : "refresh-failed",
+    );
+    assert.equal(await f.focus.execute(undo), "undo-conflict");
+  }
+});
 
 test("schedule writes share the action gate without changing focus, and do not survive a relock", async () => {
   let release!: () => void;

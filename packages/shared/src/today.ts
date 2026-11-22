@@ -4,6 +4,7 @@ import type { CurrentTask, FocusState, TodayState, TodayStatsState, TodayTask } 
 export const FOCUS_WORK_MS = 25 * 60_000;
 export const FOCUS_BREAK_MS = 5 * 60_000;
 export const TODAY_PAGE_ROWS = 8;
+export const COMPLETION_GRACE_MS = 15_000;
 
 function compactDuration(ms: unknown): string {
   if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "—";

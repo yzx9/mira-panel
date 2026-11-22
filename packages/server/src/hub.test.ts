@@ -12,7 +12,7 @@ import { test } from "node:test";
 
 import type { ServerMsg, TodayTask } from "@mira-panel/shared";
 
-import type { TodayBody } from "./data/superProductivity.ts";
+import { createTaskApi, type TodayBody } from "./data/superProductivity.ts";
 
 import {
   createHub,
@@ -240,6 +240,7 @@ test("the first focus read after boot picks up a live SP task without a task wri
       start: noWrites,
       stop: noWrites,
       done: noWrites,
+      undoDone: noWrites,
       updateSchedule: noWrites,
       daySpent: noWrites,
       addTime: noWrites,
@@ -288,7 +289,9 @@ test("completion drains a pending history read without waiting for or depending 
       stop: noOtherWrites,
       done: async () => {
         done = true;
+        return null;
       },
+      undoDone: noOtherWrites,
       updateSchedule: noOtherWrites,
       daySpent: noOtherWrites,
       addTime: noOtherWrites,
@@ -305,6 +308,83 @@ test("completion drains a pending history read without waiting for or depending 
   await waitFor(() => hub.peek("today-stats")?.stale === true);
   assert.equal(statsReads, 2);
   assert.equal(payloadFor("today:stats", await hub.get("today-stats")).stats?.completed, 0);
+});
+
+test("completion and undo read back the active task, Today and workday stats without other writes", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "mira-undo-hub-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const task = { id: "one", title: "Example", isDone: false, doneOn: 0, timeSpent: 1000 };
+  const calls: string[] = [];
+  const writes: unknown[] = [];
+  const api = createTaskApi(
+    async (key) =>
+      key === "SUPER_PRODUCTIVITY_API"
+        ? "https://sp.invalid"
+        : key === "SUPER_PRODUCTIVITY_TOKEN"
+          ? "fixture"
+          : null,
+    async (url, { method, body }) => {
+      const route = `${method} ${url.pathname}${url.search}`;
+      calls.push(route);
+      let data: unknown;
+      switch (route) {
+        case "GET /tasks?source=all&includeDone=true":
+        case "GET /tasks?tagId=TODAY&includeDone=true":
+          data = [task];
+          break;
+        case "GET /tasks/one?source=active":
+          data = task;
+          break;
+        case "PATCH /tasks/one": {
+          const changes = JSON.parse(body!);
+          writes.push(changes);
+          task.isDone = changes.isDone;
+          if (task.isDone) task.doneOn = Date.now();
+          data = { task };
+          break;
+        }
+        case "GET /task-control/current":
+          data = null;
+          break;
+        case "GET /tags":
+        case "GET /projects":
+          data = [];
+          break;
+        case "GET /status":
+          data = {};
+          break;
+        default:
+          return assert.fail(`Unexpected SP route: ${route}`);
+      }
+      return Response.json({ ok: true, data });
+    },
+  );
+  const { focus, hub } = await createPanelServices("test", fakeLock(), {
+    api,
+    focusFile: join(dir, "focus.json"),
+  });
+  const completedCount = () => {
+    const state = hub.peek("today-stats");
+    return state && payloadFor("today:stats", state).stats?.completed;
+  };
+  const result = await focus.execute({ kind: "done", id: task.id });
+  assert.ok(typeof result === "object" && result.result === "ok");
+  await waitFor(() => completedCount() === 1);
+  assert.ok(!JSON.stringify(hub.dump()).includes(result.undoToken));
+  const start = calls.length;
+  assert.equal(
+    await focus.execute({ kind: "undo-done", id: task.id, undoToken: result.undoToken }),
+    "ok",
+  );
+  await waitFor(() => completedCount() === 0);
+  assert.deepEqual(calls.slice(start, start + 3), [
+    "GET /tasks/one?source=active",
+    "PATCH /tasks/one",
+    "GET /tasks/one?source=active",
+  ]);
+  assert.ok(calls.slice(start + 3).includes("GET /tasks?tagId=TODAY&includeDone=true"));
+  assert.deepEqual(writes, [{ isDone: true }, { isDone: false }]);
+  assert.equal(payloadFor("today:full", await hub.get("today")).rows?.[0]?.id, task.id);
 });
 
 test("an acknowledged schedule supersedes a pending poll without another fetch", async (t) => {

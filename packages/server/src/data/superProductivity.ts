@@ -25,7 +25,12 @@ export interface TaskApi {
   current(): Promise<CurrentTask | null>;
   start(id: string): Promise<void>;
   stop(mayDispatch?: () => boolean): Promise<void>;
-  done(id: string): Promise<void>;
+  done(id: string, mayDispatch?: () => boolean): Promise<number | null>;
+  undoDone(
+    id: string,
+    doneOn: number,
+    mayDispatch: () => boolean,
+  ): Promise<"conflict" | "restored" | "unverified">;
   updateSchedule(
     id: string,
     expectedScheduledAt: number,
@@ -344,6 +349,7 @@ export function createTaskApi(secret = panelSecret, request: Transport = directR
     method = "GET",
     body?: unknown,
     mayDispatch?: () => boolean,
+    allowEmptyAck = false,
   ): Promise<unknown> {
     const [base, token] = await Promise.all([
       secret("SUPER_PRODUCTIVITY_API"),
@@ -393,8 +399,9 @@ export function createTaskApi(secret = panelSecret, request: Transport = directR
       throw new TaskApiError(message, method !== "GET" && response.status >= 500, response.status);
     }
     try {
+      if (allowEmptyAck && (response.status === 204 || response.status === 205)) return null;
       const envelope = record(await response.json());
-      if (envelope.ok === true && "data" in envelope) return envelope.data;
+      if (envelope.ok === true && ("data" in envelope || allowEmptyAck)) return envelope.data;
     } catch {
       // Never surface the URL, response body, or fetch cause to the panel.
     }
@@ -404,6 +411,22 @@ export function createTaskApi(secret = panelSecret, request: Transport = directR
     if (!validTaskId(id)) throw new TaskApiError("任务 ID 无效");
     return `/tasks/${encodeURIComponent(id)}`;
   };
+  // PATCH normally returns the updated task in data; tolerate a task wrapper
+  // or an acknowledgement without a marker. Never invent a timestamp.
+  function taskRecord(data: unknown) {
+    const value = optionalRecord(data);
+    return optionalRecord(value?.task) ?? value;
+  }
+  const readActive = async (path: string, mayDispatch?: () => boolean) =>
+    taskRecord(await call(`${path}?source=active`, "GET", undefined, mayDispatch));
+  function marker(task: Record<string, unknown> | undefined, id: string) {
+    return task?.id === id &&
+      task.isDone === true &&
+      validScheduledAt(task.doneOn) &&
+      task.doneOn !== task.wontDoOn
+      ? task.doneOn
+      : null;
+  }
   async function workday() {
     const now = Date.now();
     return spWorkday(now, await secret("SUPER_PRODUCTIVITY_DAY_START"));
@@ -440,8 +463,41 @@ export function createTaskApi(secret = panelSecret, request: Transport = directR
     async stop(mayDispatch) {
       await call("/task-control/stop", "POST", undefined, mayDispatch);
     },
-    async done(id) {
-      await call(taskPath(id), "PATCH", { isDone: true });
+    async done(id, mayDispatch) {
+      const path = taskPath(id);
+      // Today membership may be cached. A stale row must not grant a receipt
+      // for somebody else's already-completed task.
+      const before = await readActive(path, mayDispatch);
+      if (before?.id !== id || before.isDone !== false) throw new TaskApiError("任务已更改");
+      let after = taskRecord(await call(path, "PATCH", { isDone: true }, mayDispatch, true));
+      if ((after?.id !== undefined && after.id !== id) || after?.isDone === false) {
+        throw new TaskApiError("SP 返回了无法核对的完成状态", true);
+      }
+      if (after?.doneOn == null || after?.id === undefined || after?.isDone === undefined) {
+        // One active-task read for a partial acknowledgement; failure loses
+        // only the undo capability, not the accepted completion.
+        const ackMarker = after?.doneOn;
+        after = await readActive(path, mayDispatch).catch(() => undefined);
+        if (ackMarker != null && ackMarker !== after?.doneOn) return null;
+      }
+      const doneOn = marker(after, id);
+      return doneOn !== before.doneOn ? doneOn : null;
+    },
+    async undoDone(id, doneOn, mayDispatch) {
+      const path = taskPath(id);
+      if (!validScheduledAt(doneOn)) return "conflict";
+      let ack;
+      try {
+        if (marker(await readActive(path, mayDispatch), id) !== doneOn) return "conflict";
+        ack = taskRecord(await call(path, "PATCH", { isDone: false }, mayDispatch, true));
+      } catch (error) {
+        if (error instanceof TaskApiError && (error.status === 404 || error.status === 409)) return "conflict";
+        throw error;
+      }
+      // Expiry gates dispatch, not readback of an already-dispatched write.
+      const after = await readActive(path).catch(() => undefined);
+      if ((ack?.id !== undefined && ack.id !== id) || ack?.isDone === true) return "unverified";
+      return after?.id === id && after.isDone === false ? "restored" : "unverified";
     },
     async updateSchedule(id, expectedScheduledAt, expectedTodayStr, target, mayDispatch) {
       const path = taskPath(id);

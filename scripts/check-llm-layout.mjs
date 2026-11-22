@@ -97,7 +97,7 @@ async function openFixture(
   page.on("console", (msg) => {
     // Expected HTTP errors from mocked writes are asserted in the UI below.
     const expectedWriteError =
-      /\/api\/(unlock|today\/(review|tasks\/[a-zA-Z0-9_-]+\/(done|snooze|clear-time)))$/.test(
+      /\/api\/(unlock|today\/(review|tasks\/[a-zA-Z0-9_-]+\/(done|undo-done|snooze|clear-time)))$/.test(
         msg.location().url,
       ) && /status of (403|409|502)\b/.test(msg.text());
     if (!expectedWriteError && (msg.type() === "error" || /hydration|mismatch/i.test(msg.text())))
@@ -761,7 +761,7 @@ try {
   await todayPage.page.route("**/api/today/tasks/task-1/done", async (route) => {
     assert.equal(route.request().headers()["x-panel-write"], "1");
     await reply;
-    await route.fulfill({ json: { result: "ok" } });
+    await route.fulfill({ json: { result: "ok", undoToken: "expiry-fixture" } });
   });
   await todayPage.page.getByRole("button", { name: "完成 示例任务 1", exact: true }).click();
   const after = {
@@ -795,9 +795,9 @@ try {
   assert.equal(await taskRows.count(), 2);
   assert.equal(await first.getByRole("img", { name: "正在提交 示例任务 1" }).innerText(), "…");
   confirm();
-  const checked = first.getByRole("img", { name: "已完成 示例任务 1" });
+  const checked = first.getByRole("button", { name: "撤销完成 示例任务 1" });
   await checked.waitFor();
-  assert.equal(await first.getByRole("button").count(), 0);
+  assert.equal(await first.getByRole("button").count(), 1);
   await todayPage.page.clock.fastForward(14_000);
   assert.equal(await checked.innerText(), "✓");
   await screenshot(todayPage.page, "today-completed-grace");
@@ -872,6 +872,55 @@ try {
   await todayPage.page.getByText("⚠ 连接断开", { exact: true }).waitFor({ state: "detached" });
   assert.deepEqual(todayPage.errors, []);
   await todayPage.context.close();
+
+  // Undo from the same row after paging away and back. A push restoring the
+  // row before the POST replies must not duplicate it or re-enable writes.
+  const undoFixture = await openFixture(tasks, { tab: "today" });
+  const undoPage = undoFixture.page;
+  const completeFirst = undoPage.getByRole("button", { name: "完成 示例任务 1", exact: true });
+  const undoFirst = undoPage.getByRole("button", { name: "撤销完成 示例任务 1", exact: true });
+  const pushToday = (data) => undoFixture.send({ type: "update", topic: "today:full", now, data });
+  const { promise: undoPending, resolve: acknowledgeUndo } = Promise.withResolvers();
+  let undoWrites = 0;
+  await undoPage.route("**/api/today/tasks/task-1/done", async (route) => {
+    pushToday({ ...tasks.today, count: tasks.today.count - 1, rows: tasks.today.rows.slice(1) });
+    await route.fulfill({ json: { result: "ok", undoToken: "undo-fixture" } });
+  });
+  await undoPage.route("**/api/today/tasks/task-1/undo-done", async (route) => {
+    undoWrites++;
+    assert.equal(route.request().method(), "POST");
+    assert.equal(route.request().headers()["x-panel-write"], "1");
+    assert.deepEqual(route.request().postDataJSON(), { undoToken: "undo-fixture" });
+    pushToday(tasks.today);
+    await undoPending;
+    await route.fulfill({ json: { result: "ok" } });
+  });
+  await undoPage.clock.install({ time: now });
+  await completeFirst.click();
+  await undoFirst.waitFor();
+  await undoPage.getByRole("button", { name: "下一页" }).click();
+  await undoPage.clock.fastForward(10_000);
+  await undoPage.getByRole("button", { name: "上一页" }).click();
+  await undoFirst.click();
+  await undoPage.getByRole("img", { name: "正在撤销 示例任务 1" }).waitFor();
+  await undoPage.clock.fastForward(5_000);
+  assert.equal(await completeFirst.count(), 0);
+  acknowledgeUndo();
+  await completeFirst.waitFor();
+  assert.equal(await undoPage.getByText("示例任务 1", { exact: true }).count(), 1);
+  assert.equal(await undoFirst.count(), 0);
+  assert.equal(undoWrites, 1);
+  // A stale receipt must not turn the locally held row into a real task.
+  await undoPage.route("**/api/today/tasks/task-1/undo-done", (route) =>
+    route.fulfill({ status: 409, json: { result: "undo-conflict" } }),
+  );
+  await completeFirst.click();
+  await undoFirst.click();
+  await undoPage.getByText("已无法撤销，请查看 SP", { exact: true }).waitFor();
+  assert.equal(await completeFirst.count(), 0);
+  assert.equal(await undoPage.getByText("示例任务 1", { exact: true }).count(), 0);
+  assert.deepEqual(undoFixture.errors, []);
+  await undoFixture.context.close();
 
   for (const count of [0, TODAY_PAGE_ROWS - 1, TODAY_PAGE_ROWS]) {
     const fixture = structuredClone(tasks);

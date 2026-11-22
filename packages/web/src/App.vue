@@ -3,6 +3,7 @@
 // direct .screen grid children. The optional overlays are out of flow.
 import { ref, watch } from "vue";
 import type { PanelState, TabId } from "@mira-panel/shared";
+import type { TaskActionReceipt, TodayTaskAction } from "./taskAction.ts";
 import PinPad from "./components/PinPad.vue";
 import TabRail from "./components/TabRail.vue";
 import ClockDetail from "./components/clock/ClockDetail.vue";
@@ -120,11 +121,11 @@ async function onPinSubmit(pin: string): Promise<void> {
 
 const taskPending = ref(false);
 
-async function onTaskAction(kind: "done" | "start" | "pause", id?: string): Promise<boolean> {
+const onTaskAction: TodayTaskAction = (...[kind, id, undoToken]) => {
   const path =
-    kind === "pause" ? "/api/today/pause" : `/api/today/tasks/${encodeURIComponent(id!)}/${kind}`;
-  return postTaskAction(path);
-}
+    kind === "pause" ? "/api/today/pause" : `/api/today/tasks/${encodeURIComponent(id)}/${kind}`;
+  return postTaskAction(path, kind === "undo-done" ? { undoToken } : undefined);
+};
 
 type ReviewRequest = { startedAt: number; decision: "credit" | "ignore" };
 type ScheduleRequest = { scheduledAt: number };
@@ -143,9 +144,9 @@ async function onSchedule(
 
 async function postTaskAction(
   path: string,
-  body?: ReviewRequest | ScheduleRequest,
-): Promise<boolean> {
-  if (locked.value || taskPending.value || connectionNotice.value) return false;
+  body?: ReviewRequest | ScheduleRequest | { undoToken: string },
+): Promise<TaskActionReceipt | null> {
+  if (locked.value || taskPending.value || connectionNotice.value) return null;
   taskPending.value = true;
   taskNotice.value = null;
   const review = body && "decision" in body ? body : undefined;
@@ -157,10 +158,12 @@ async function postTaskAction(
       method: "POST",
       headers,
       body: body && JSON.stringify(body),
+      keepalive: true,
     });
-    const result = (await res.json().catch(() => null))?.result;
-    if (res.ok && result === "ok") return true;
+    const { result, undoToken } = (await res.json().catch(() => null)) ?? {};
+    if (res.ok && result === "ok") return typeof undoToken === "string" ? { undoToken } : {};
     if (res.status === 403) taskNotice.value = "面板已锁定";
+    else if (result === "undo-conflict") taskNotice.value = "已无法撤销，请查看 SP";
     else if (result === "credit-conflict") taskNotice.value = "无法补记，请核对 SP";
     else if (result === "schedule-conflict") taskNotice.value = "计划时间已更改，请核对 SP";
     else if (res.status === 409) taskNotice.value = "另一操作正在处理";
@@ -179,7 +182,7 @@ async function postTaskAction(
   } finally {
     taskPending.value = false;
   }
-  return false;
+  return null;
 }
 </script>
 

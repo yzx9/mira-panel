@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import {
+  COMPLETION_GRACE_MS,
   FOCUS_BREAK_MS,
   FOCUS_WORK_MS,
   type CurrentTask,
@@ -43,8 +45,12 @@ function eligibleDuration(review: FocusReview): number | null {
 
 export const IDLE_FOCUS: FocusState = { phase: "idle", startedAt: null, endsAt: null };
 export type ScheduleAction = { kind: "snooze" | "clear-time"; id: string; scheduledAt: number };
+type CompletionAction =
+  | { kind: "done"; id: string }
+  | { kind: "undo-done"; id: string; undoToken: string };
 export type TaskAction =
-  | { kind: "start" | "done"; id: string }
+  | CompletionAction
+  | { kind: "start"; id: string }
   | { kind: "pause" }
   | { kind: "review"; startedAt: number; decision?: "credit" | "ignore" }
   | ScheduleAction;
@@ -58,10 +64,12 @@ export type ActionResult =
   | "refresh-failed"
   | "save-failed"
   | "credit-conflict"
+  | "undo-conflict"
+  | { result: "ok"; undoToken: string }
   | "schedule-conflict";
 
 interface FocusDeps {
-  api: Pick<TaskApi, "start" | "stop" | "done" | "daySpent" | "addTime">;
+  api: Pick<TaskApi, "start" | "stop" | "done" | "undoDone" | "daySpent" | "addTime">;
   updateSchedule?: (
     action: ScheduleAction,
     target: number | null,
@@ -69,7 +77,7 @@ interface FocusDeps {
   ) => Promise<ActionResult>;
   readCurrent: () => Promise<CurrentTask | null>;
   lastCurrent?: () => CurrentTask | null;
-  refreshList: (id: string) => Promise<boolean>;
+  refreshList: (id: string, expectPresent: boolean) => Promise<boolean>;
   refreshEffort: () => Promise<void>;
   canSelect: (id: string) => Promise<boolean>;
   locked: () => boolean;
@@ -88,6 +96,7 @@ export function createFocus(deps: FocusDeps) {
   let pending: { key: string; result: Promise<ActionResult> } | undefined;
   let operationVersion = 0;
   let unlockVersion = 0;
+  const receipts = new Map<string, { token: string; doneOn: number; expiresAt: number }>();
   let away: Absence | undefined;
   const schedule = deps.schedule ?? defer;
 
@@ -206,7 +215,55 @@ export function createFocus(deps: FocusDeps) {
     return "ok";
   }
 
-  async function execute(action: Exclude<TaskAction, ScheduleAction>): Promise<ActionResult> {
+  async function completion(action: CompletionAction, version: number): Promise<ActionResult> {
+    const unlocked = () => !deps.locked() && version === unlockVersion;
+    if (!unlocked()) return "locked";
+    const { id } = action;
+    for (const [key, receipt] of receipts) if (now() >= receipt.expiresAt) receipts.delete(key);
+    if (action.kind === "undo-done") {
+      const receipt = receipts.get(id);
+      if (!receipt || receipt.token !== action.undoToken) return "undo-conflict";
+      receipts.delete(id); // Consume before any await; ambiguous writes must never be replayed.
+      try {
+        const restored = await deps.api.undoDone(
+          id,
+          receipt.doneOn,
+          () => unlocked() && now() < receipt.expiresAt,
+        );
+        if (restored === "conflict") return "undo-conflict";
+        const listed = await deps.refreshList(id, true);
+        return restored === "restored" && listed ? "ok" : "refresh-failed";
+      } catch (err) {
+        if (err instanceof DispatchCancelled) return unlocked() ? "undo-conflict" : "locked";
+        if (err instanceof TaskApiError && !err.uncertain) return "unavailable";
+        await deps.refreshList(id, true);
+        return "uncertain";
+      }
+    }
+    if (!(await deps.canSelect(id))) return "unavailable";
+    if (!unlocked()) return "locked";
+    receipts.delete(id);
+    let doneOn: number | null;
+    try {
+      doneOn = await deps.api.done(id, unlocked);
+    } catch (err) {
+      if (err instanceof DispatchCancelled) return "locked";
+      return err instanceof TaskApiError && err.uncertain ? "uncertain" : "unavailable";
+    }
+    const [confirmed] = await Promise.all([
+      deps.refreshList(id, false),
+      deps.readCurrent().catch(() => null),
+    ]);
+    if (!confirmed) return "refresh-failed";
+    if (doneOn === null || !unlocked()) return "ok";
+    const token = randomUUID();
+    receipts.set(id, { token, doneOn, expiresAt: now() + COMPLETION_GRACE_MS });
+    return { result: "ok", undoToken: token };
+  }
+
+  async function execute(
+    action: Exclude<TaskAction, ScheduleAction | CompletionAction>,
+  ): Promise<ActionResult> {
     if (deps.locked()) return "locked";
     if (action.kind === "review") return resolveReview(action);
     if ("id" in action && !(await deps.canSelect(action.id))) return "unavailable";
@@ -218,18 +275,6 @@ export function createFocus(deps: FocusDeps) {
       }
     }
     if (deps.locked()) return "locked";
-    if (action.kind === "done") {
-      try {
-        await deps.api.done(action.id);
-      } catch (err) {
-        return err instanceof TaskApiError && err.uncertain ? "uncertain" : "unavailable";
-      }
-      const [ok] = await Promise.all([
-        deps.refreshList(action.id),
-        deps.readCurrent().catch(() => null),
-      ]);
-      return ok ? "ok" : "refresh-failed";
-    }
 
     try {
       if (action.kind === "start") await deps.api.start(action.id);
@@ -364,6 +409,12 @@ export function createFocus(deps: FocusDeps) {
     },
     execute(action: TaskAction): Promise<ActionResult> {
       if (deps.locked()) return Promise.resolve("locked");
+      if (action.kind === "done" || action.kind === "undo-done") {
+        // Joining another request would hand its private receipt to a second page.
+        if (pending) return Promise.resolve("busy");
+        const version = unlockVersion;
+        return run(action.kind, () => completion(action, version), false);
+      }
       if ("scheduledAt" in action) {
         const key = `${action.kind}:${action.id}:${action.scheduledAt}`;
         if (pending) return pending.key === key ? pending.result : Promise.resolve("busy");
@@ -406,6 +457,7 @@ export function createFocus(deps: FocusDeps) {
     async returned(): Promise<void> {
       const endedAt = now();
       unlockVersion++;
+      receipts.clear();
       const absence = away;
       away = undefined;
       if (absence) {

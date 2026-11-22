@@ -659,10 +659,11 @@ export async function createPanelServices(
       if (!tracker.ok) throw new Error("SP tracker unavailable");
       return tracker.current;
     },
-    async refreshList(id) {
+    async refreshList(id, expectPresent) {
       const list = payloadFor("today:full", await hub.forceRefresh("today"));
-      const confirmed = list.ok && list.rows?.some((row) => row.id === id) === false;
-      if (confirmed) void hub.forceRefresh("today-stats");
+      const confirmed = list.ok && list.rows?.some((row) => row.id === id) === expectPresent;
+      // An undo can change the day's count even if the task left Today.
+      if (confirmed || expectPresent) void hub.forceRefresh("today-stats");
       return confirmed;
     },
     async refreshEffort() {

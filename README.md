@@ -104,21 +104,21 @@ README，出现在电子纸上就是噪声。
 
 ### 路由
 
-| 路径                                                                          | 作用                                                                                                                                                                                                                               |
-| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/`、`/clock`、`/index.html`                                                  | 时钟页（SSR，首页，bootstrap 只嵌 rail 所需的瘦切片）                                                                                                                                                                              |
-| `/glm`                                                                        | LLM 面板（SSR，bootstrap 含 GLM quota/usage、Codex、DeepSeek、Tavily）                                                                                                                                                             |
-| `/today`（旧 `/vikunja` 重定向）                                              | 今日待办与番茄钟（SSR）                                                                                                                                                                                                            |
-| `/ws`                                                                         | **稳态数据通道**（WebSocket，见「刷新契约」）：页面声明当前 tab 的 topic，hub 按各源自有节奏推送；锁/解锁转移也在这条通道广播                                                                                                      |
-| `/api/raw`                                                                    | hub 里每个源的缓存状态（ok/stale/error/原始 payload）+ 客户端视口（调试用）                                                                                                                                                        |
-| `/api/today/tasks/:id/done`、`/api/today/tasks/:id/start`、`/api/today/pause` | POST 完成任务、开始或切换计时、停止计时并进入休息。需要 `X-Panel-Write: 1`，锁定态 403                                                                                                                                             |
-| `/api/today/tasks/:id/snooze`、`/api/today/tasks/:id/clear-time`              | POST `{"scheduledAt":…}`：按当前计划时间核对，推迟 15 分钟或取消具体开始时间。需要 `X-Panel-Write: 1`，锁定态 403，计划已变 409                                                                                                    |
-| `/api/today/review`                                                           | POST `{"startedAt":…, "decision":"credit" 或 "ignore"}`：补记合格的锁屏时段，或只清除面板提示。需要 `X-Panel-Write: 1`，锁定态 403；省略 `decision` 等同于忽略                                                                     |
-| `/api/lock`                                                                   | 写路径（POST）：锁定面板（清空全部租约）。要求 `X-Panel-Write: 1` 头                                                                                                                                                               |
-| `/api/unlock`                                                                 | 写路径（POST）：`{"pin":"…"}` 校验通过后签发 30 分钟解锁租约。要求 `X-Panel-Write: 1` 头；错 PIN 403（连败指数退避）、未配置 503                                                                                                   |
-| `/api/presence`                                                               | 写路径（POST）：主控设备在场声明 `{"key":…,"present":…}`。`present:true` 续 5 分钟主控租约（设备 "controller"）（屏幕解锁期间每 2 分钟一次），`present:false` 立即清空全部租约。要求 `X-Panel-Write: 1` 头；错 key 403、未配置 503 |
-| `/healthz`                                                                    | `ok`                                                                                                                                                                                                                               |
-| `/<file>`                                                                     | 静态文件（`packages/server/public/` 与 web 构建产物）                                                                                                                                                                              |
+| 路径                                                                                                            | 作用                                                                                                                                                                                                                               |
+| --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/`、`/clock`、`/index.html`                                                                                    | 时钟页（SSR，首页，bootstrap 只嵌 rail 所需的瘦切片）                                                                                                                                                                              |
+| `/glm`                                                                                                          | LLM 面板（SSR，bootstrap 含 GLM quota/usage、Codex、DeepSeek、Tavily）                                                                                                                                                             |
+| `/today`（旧 `/vikunja` 重定向）                                                                                | 今日待办与番茄钟（SSR）                                                                                                                                                                                                            |
+| `/ws`                                                                                                           | **稳态数据通道**（WebSocket，见「刷新契约」）：页面声明当前 tab 的 topic，hub 按各源自有节奏推送；锁/解锁转移也在这条通道广播                                                                                                      |
+| `/api/raw`                                                                                                      | hub 里每个源的缓存状态（ok/stale/error/原始 payload）+ 客户端视口（调试用）                                                                                                                                                        |
+| `/api/today/tasks/:id/done`、`/api/today/tasks/:id/undo-done`、`/api/today/tasks/:id/start`、`/api/today/pause` | POST 完成任务、凭本次回执撤销完成、开始或切换计时、停止计时并进入休息。需要 `X-Panel-Write: 1`，锁定态 403                                                                                                                         |
+| `/api/today/tasks/:id/snooze`、`/api/today/tasks/:id/clear-time`                                                | POST `{"scheduledAt":…}`：按当前计划时间核对，推迟 15 分钟或取消具体开始时间。需要 `X-Panel-Write: 1`，锁定态 403，计划已变 409                                                                                                    |
+| `/api/today/review`                                                                                             | POST `{"startedAt":…, "decision":"credit" 或 "ignore"}`：补记合格的锁屏时段，或只清除面板提示。需要 `X-Panel-Write: 1`，锁定态 403；省略 `decision` 等同于忽略                                                                     |
+| `/api/lock`                                                                                                     | 写路径（POST）：锁定面板（清空全部租约）。要求 `X-Panel-Write: 1` 头                                                                                                                                                               |
+| `/api/unlock`                                                                                                   | 写路径（POST）：`{"pin":"…"}` 校验通过后签发 30 分钟解锁租约。要求 `X-Panel-Write: 1` 头；错 PIN 403（连败指数退避）、未配置 503                                                                                                   |
+| `/api/presence`                                                                                                 | 写路径（POST）：主控设备在场声明 `{"key":…,"present":…}`。`present:true` 续 5 分钟主控租约（设备 "controller"）（屏幕解锁期间每 2 分钟一次），`present:false` 立即清空全部租约。要求 `X-Panel-Write: 1` 头；错 key 403、未配置 503 |
+| `/healthz`                                                                                                      | `ok`                                                                                                                                                                                                                               |
+| `/<file>`                                                                                                       | 静态文件（`packages/server/public/` 与 web 构建产物）                                                                                                                                                                              |
 
 `/api/state`（及 `/api/usage` 别名）已随 60 秒轮询一起退役：稳态数据全部走 `/ws` 推送。
 
@@ -172,7 +172,7 @@ codex app-server --stdio        # JSON-RPC：initialize → initialized
 2. 确保面板服务所在机器能连接该接口。如果桌面与面板分机运行，使用仅绑定面板回环地址的 SSH 隧道；不要把完整 REST 接口或 token 暴露给局域网。
 3. 在面板 `.env` 配置 `SUPER_PRODUCTIVITY_API`（隧道入口的 HTTP(S) origin，**不带路径**）和 `SUPER_PRODUCTIVITY_TOKEN`。无默认地址；每次请求读取，token 不进浏览器，也不会经环境代理或重定向转发。
 
-- `GET /tasks?tagId=TODAY&includeDone=true` 按 SP 的逻辑日确定成员。「待办」用 `GET /tags` 的 `TODAY.taskIds` 手排，漏排项补到末尾；「稍后」按 SP 默认规则列出今天还没到点的定时任务，按父项与子项中的最早计划时间排序。子项在组内按父项顺序缩进；因子项排在稍后，父项可能出现在两组。两组独立翻页，每页最多 8 项，左侧总数不重复计数。标题下显示 `+项目 #标签 @截止`（项目名来自 `GET /projects`，虚拟 `TODAY` 不显示）；计划开始时间仍在原列。右侧的 `20m/1h` 是累计用时／预计用时，未估时为 `—`。勾选会立即提交；成功后该行在当前清单显示 ✓，保留 15 秒再移去，不影响其他任务刷新。撤销仍需去桌面 App。
+- `GET /tasks?tagId=TODAY&includeDone=true` 按 SP 的逻辑日确定成员。「待办」用 `GET /tags` 的 `TODAY.taskIds` 手排，漏排项补到末尾；「稍后」按 SP 默认规则列出今天还没到点的定时任务，按父项与子项中的最早计划时间排序。子项在组内按父项顺序缩进；因子项排在稍后，父项可能出现在两组。两组独立翻页，每页最多 8 项，左侧总数不重复计数。标题下显示 `+项目 #标签 @截止`（项目名来自 `GET /projects`，虚拟 `TODAY` 不显示）；计划开始时间仍在原列。右侧的 `20m/1h` 是累计用时／预计用时，未估时为 `—`。勾选会立即提交；成功后该行显示 ✓，保留 15 秒。看到「可撤销」时，再点同一勾号即可恢复为未完成，不会重新开始计时。翻页不重置这 15 秒；离开「今天」、刷新整页或超时后，需在桌面 App 撤销。如果 SP 未提供可核对的完成记录，勾号仅作回执。
 - **清单底栏**左侧显示「剩余 19 / 26 项」：大字是未完成数，小字是 SP Today 清单的总数（含仍在清单里的已完成项），不单列今日完成数。计时圆盘表示今天已记的工时，沙漏表示剩余预计用时。右侧是「待办 / 稍后」和上一页、下一页按钮，不显示页码；可翻页时是实线框和实心箭头，到达边界后变为虚线框和空心箭头。切换类别或翻页都不改变统计。
 - **工时口径**：「已记」汇总当天各叶任务的 `timeSpentOnDay`（含已归档和补记），不叠加父项汇总或本轮番茄钟。`GET /tasks?source=all&includeDone=true` 的历史记录仅在服务端聚合，不进浏览器或 `/api/raw`。「预计剩余」将未完成任务的预计用时扣掉已用工时，逐项最低为零；父项用子任务的剩余量，未估时与缺少记录单独提示，不计休息。同日读取失败保留上次数字并标陈旧，跨日不沿用旧日数字。
 - **统计工作日**使用面板服务时区，应与 SP 桌面端对齐。如果 SP 自定义了 **Start time of next day**，在 `.env` 设 `SUPER_PRODUCTIVITY_DAY_START=HH:MM`（默认 `00:00`）；不影响已有番茄钟和锁屏补记。
@@ -250,14 +250,14 @@ GET https://api.tavily.com/usage
   | ----------------------------- | ----------- | -------- | ------------------------------ |
   | glm-quota / glm-usage / today | 60 秒       | 10 分钟  | = 节奏                         |
   | tracker（仅「今天」）         | 15 秒       | 10 分钟  | = 节奏；用户计时操作后单独回读 |
-  | today-stats（仅「今天」）     | 60 秒       | 停止     | = 节奏；完成任务后立即回读     |
+  | today-stats（仅「今天」）     | 60 秒       | 停止     | = 节奏；完成或撤销后立即回读   |
   | codex                         | **5 分钟**  | 15 分钟  | **1 分钟**                     |
   | deepseek                      | **30 分钟** | 30 分钟  | **5 分钟**                     |
   | tavily                        | **30 分钟** | 30 分钟  | = 节奏                         |
 
   floor 是上游 API 自己的重复查询下限：**所有取数路径**（周期 tick、`refresh`、
   解锁触发的刷新、SSR 读取）在 max(节奏, floor) 窗口内一律回缓存——反复解锁/锁定、
-  狂点刷新都打不穿 DeepSeek 的 5 分钟一次限额；唯一豁免是勾选完成后的强制刷新
+  狂点刷新都打不穿 DeepSeek 的 5 分钟一次限额；唯一豁免是完成任务或撤销完成后的强制刷新
   （必须看见自己的写入）。多个订阅者共享同一定时器（一次上游取数、按 topic 投影后
   各自推送）；hub 统一持有缓存、in-flight 去重与 stale-on-error（数据层本身是纯取数函数）
 

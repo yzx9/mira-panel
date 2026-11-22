@@ -59,6 +59,14 @@ async function testApp(
     hub: stubHub,
     focus: {
       async execute(action) {
+        if (action.kind === "done" && action.id === "undoable")
+          return { result: "ok", undoToken: "fixture-receipt" };
+        if (action.kind === "undo-done") {
+          focusEvents.push(`${action.kind}:${action.id}`);
+          return action.id === "undoable" && action.undoToken === "fixture-receipt"
+            ? "ok"
+            : "undo-conflict";
+        }
         if ("scheduledAt" in action) {
           focusEvents.push(`${action.kind}:${action.id}:${action.scheduledAt}`);
           return action.id === "changed" ? "schedule-conflict" : "ok";
@@ -182,6 +190,38 @@ test("Today aliases the old page and permits only guarded task commands", async 
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { result: "ok" });
   }
+});
+
+test("undo is a guarded, scoped write and the receipt is returned only with done", async () => {
+  const { app, focusEvents } = await testApp(["1234"]);
+  const post = (url: string, body?: unknown, headers: Record<string, string> = WRITE) =>
+    app.request(url, { method: "POST", headers, body: JSON.stringify(body) });
+  const path = "/api/today/tasks/undoable/undo-done";
+  assert.equal((await post(path, {})).status, 403);
+  await post("/api/unlock", { pin: "1234" });
+  assert.equal((await post(path, {}, {})).status, 400);
+  assert.equal(
+    (await post("/api/today/tasks/bad%2Fid/undo-done", { undoToken: "fixture" })).status,
+    400,
+  );
+  for (const body of [
+    undefined,
+    null,
+    {},
+    { undoToken: "" },
+    { undoToken: 1 },
+    { undoToken: "x".repeat(129) },
+  ])
+    assert.equal((await post(path, body)).status, 400);
+  assert.deepEqual(focusEvents, ["return"]);
+  const done = await post("/api/today/tasks/undoable/done");
+  assert.deepEqual(await done.json(), { result: "ok", undoToken: "fixture-receipt" });
+  const conflict = await post(path, { undoToken: "wrong" });
+  assert.equal(conflict.status, 409);
+  assert.deepEqual(await conflict.json(), { result: "undo-conflict" });
+  assert.deepEqual(await (await post(path, { undoToken: "fixture-receipt" })).json(), {
+    result: "ok",
+  });
 });
 
 test("schedule writes require an unlock, a valid expected occurrence, and the write header", async () => {

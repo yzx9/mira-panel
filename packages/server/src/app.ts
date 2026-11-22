@@ -79,7 +79,7 @@ export function createApp(deps: AppDeps): Hono {
       const id = c.req.param("id");
       if (!validTaskId(id)) return c.text("Bad task id", 400);
       action = { kind, id };
-    } else if (kind === "snooze" || kind === "clear-time") {
+    } else if (kind === "snooze" || kind === "clear-time" || kind === "undo-done") {
       const id = c.req.param("id");
       if (!validTaskId(id)) return c.text("Bad task id", 400);
       const generation = unlockGeneration;
@@ -87,9 +87,16 @@ export function createApp(deps: AppDeps): Hono {
       if (generation !== unlockGeneration || deps.lock.isLocked()) {
         return c.text("Panel is locked", 403);
       }
-      const scheduledAt: unknown = body?.scheduledAt;
-      if (!validScheduledAt(scheduledAt)) return c.text("Bad schedule timestamp", 400);
-      action = { kind, id, scheduledAt };
+      if (kind === "undo-done") {
+        const undoToken: unknown = body?.undoToken;
+        if (typeof undoToken !== "string" || !undoToken || undoToken.length > 128)
+          return c.text("Bad undo token", 400);
+        action = { kind, id, undoToken };
+      } else {
+        const scheduledAt: unknown = body?.scheduledAt;
+        if (!validScheduledAt(scheduledAt)) return c.text("Bad schedule timestamp", 400);
+        action = { kind, id, scheduledAt };
+      }
     } else if (kind === "review") {
       const body = await c.req.json().catch(() => null);
       const startedAt: unknown = body?.startedAt;
@@ -105,14 +112,21 @@ export function createApp(deps: AppDeps): Hono {
       action = { kind };
     }
     const result = await deps.focus.execute(action);
+    if (typeof result !== "string") return c.json(result);
     if (result === "locked") return c.text("Panel is locked", 403);
-    if (result === "busy" || result === "credit-conflict" || result === "schedule-conflict") {
+    if (
+      result === "busy" ||
+      result === "credit-conflict" ||
+      result === "schedule-conflict" ||
+      result === "undo-conflict"
+    ) {
       return c.json({ result }, 409);
     }
     if (result === "unavailable" || result === "uncertain") return c.json({ result }, 502);
     return c.json({ result });
   };
   app.post("/api/today/tasks/:id/done", taskWrite("done"));
+  app.post("/api/today/tasks/:id/undo-done", taskWrite("undo-done"));
   app.post("/api/today/tasks/:id/start", taskWrite("start"));
   app.post("/api/today/tasks/:id/snooze", taskWrite("snooze"));
   app.post("/api/today/tasks/:id/clear-time", taskWrite("clear-time"));

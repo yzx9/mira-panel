@@ -257,7 +257,16 @@ test("SP sends only bounded writes, rotates credentials per call, and does not f
       });
       return Response.json({
         ok: true,
-        data: url.pathname === "/task-control/current" ? null : [],
+        data:
+          url.pathname === "/tasks/task_A-1"
+            ? {
+                id: "task_A-1",
+                isDone: init.method === "PATCH",
+                doneOn: init.method === "PATCH" ? 100 : null,
+              }
+            : url.pathname === "/task-control/current"
+              ? null
+              : [],
       });
     },
   );
@@ -277,6 +286,7 @@ test("SP sends only bounded writes, rotates credentials per call, and does not f
       ["GET", "/status"],
       ["GET", "/task-control/current"],
       ["POST", "/tasks/task_A-1/start"],
+      ["GET", "/tasks/task_A-1?source=active"],
       ["PATCH", "/tasks/task_A-1"],
       ["POST", "/task-control/stop"],
     ],
@@ -284,6 +294,90 @@ test("SP sends only bounded writes, rotates credentials per call, and does not f
   const patch = calls.find((call) => call.method === "PATCH");
   assert.equal(patch?.body, '{"isDone":true}');
   assert.equal(patch?.auth, "Bearer second-fixture");
+});
+
+test("completion accepts direct, wrapped and partial acknowledgements, with at most one marker read", async () => {
+  const done = { id: "leaf", isDone: true, doneOn: 42 };
+  for (const [ack, after, result, reads] of [
+    [done, null, 42, 1],
+    [{ task: done }, null, 42, 1],
+    [{ id: "leaf" }, { task: done }, 42, 2],
+    [new Response(null, { status: 204 }), done, 42, 2],
+    [{ id: "leaf" }, { ...done, doneOn: null }, null, 2],
+    [{ doneOn: 41 }, done, null, 2],
+    [null, { ...done, id: "changed" }, null, 2],
+    [null, new Response(null, { status: 503 }), null, 2],
+    [{ ...done, wontDoOn: 42 }, null, null, 1],
+    [{ ...done, doneOn: 40 }, null, null, 1],
+  ] as const) {
+    let count = 0,
+      writes = 0;
+    const api = createTaskApi(fixtureSecret, async (_url, { method }) => {
+      const reply =
+        method === "PATCH"
+          ? (++writes, ack)
+          : ++count === 1
+            ? { ...done, isDone: false, doneOn: 40 }
+            : after;
+      return reply instanceof Response ? reply : Response.json({ ok: true, data: reply });
+    });
+    assert.equal(await api.done("leaf"), result);
+    assert.equal(writes, 1);
+    assert.equal(count, reads);
+  }
+});
+
+test("undo refuses changed, discarded, reopened, unidentifiable or archived completions without writing", async () => {
+  const done = { id: "leaf", isDone: true, doneOn: 42 };
+  for (const before of [
+    { ...done, doneOn: 43 },
+    { ...done, wontDoOn: 42 },
+    { ...done, isDone: false },
+    { ...done, id: "other" },
+    { ...done, doneOn: undefined },
+    null,
+    new Response(null, { status: 404 }),
+  ]) {
+    const calls: string[] = [];
+    const api = createTaskApi(fixtureSecret, async (url, { method }) => {
+      calls.push(`${method} ${url.pathname}${url.search}`);
+      return before instanceof Response ? before : Response.json({ ok: true, data: before });
+    });
+    assert.equal(await api.undoDone("leaf", 42, () => true), "conflict");
+    assert.deepEqual(calls, ["GET /tasks/leaf?source=active"]);
+  }
+});
+
+test("completion refuses a stale Today row that was already finished upstream", async () => {
+  const calls: string[] = [];
+  const api = createTaskApi(fixtureSecret, async (_url, { method }) => {
+    calls.push(method);
+    return Response.json({ ok: true, data: { id: "leaf", isDone: true, doneOn: 42 } });
+  });
+  await assert.rejects(api.done("leaf"), { uncertain: false });
+  assert.deepEqual(calls, ["GET"]);
+});
+
+test("undo rechecks authorization after preflight and verifies the actual active-task readback", async () => {
+  for (const scenario of ["expired", "missing", "unchanged", "unavailable"]) {
+    let calls = 0,
+      writes = 0;
+    const done = { id: "leaf", isDone: true, doneOn: 42 };
+    const api = createTaskApi(fixtureSecret, async (_url, { method, body }) => {
+      calls++;
+      if (method === "PATCH") {
+        writes++;
+        assert.deepEqual(JSON.parse(body!), { isDone: false });
+        return Response.json({ ok: true });
+      }
+      if (calls === 3 && scenario === "unavailable") return new Response(null, { status: 503 });
+      return Response.json({ ok: true, data: calls === 3 && scenario === "missing" ? null : done });
+    });
+    const pending = api.undoDone("leaf", 42, () => scenario !== "expired" || !calls);
+    if (scenario === "expired") await assert.rejects(pending, DispatchCancelled);
+    else assert.equal(await pending, "unverified");
+    assert.equal(writes, scenario === "expired" ? 0 : 1);
+  }
 });
 
 const todayStr = "2026-11-21";

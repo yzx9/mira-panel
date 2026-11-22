@@ -1,6 +1,7 @@
 <script setup vapor lang="ts">
 import { computed, onScopeDispose, ref, shallowReactive, watch } from "vue";
 import {
+  COMPLETION_GRACE_MS,
   TODAY_PAGE_ROWS,
   fmtMonthDay,
   fmtTime,
@@ -14,6 +15,7 @@ import {
   type TodayTask,
   type TrackerState,
 } from "@mira-panel/shared";
+import type { TodayTaskAction } from "../taskAction.ts";
 import TodaySummary from "./TodaySummary.vue";
 
 const props = defineProps<{
@@ -23,7 +25,7 @@ const props = defineProps<{
   focus: FocusState;
   now: number;
   blocked: boolean;
-  taskAction: (kind: "done" | "start" | "pause", id?: string) => Promise<boolean>;
+  taskAction: TodayTaskAction;
 }>();
 const emit = defineEmits<{
   review: [startedAt: number, decision: "credit" | "ignore"];
@@ -32,8 +34,14 @@ const emit = defineEmits<{
 const rows = computed(() => props.today.rows ?? []);
 type ListView = "main" | "later";
 const view = ref<ListView>("main");
-const COMPLETION_GRACE_MS = 15_000;
-type HeldRow = { task: TodayTask; view: ListView; index: number; timer?: number };
+type HeldRow = {
+  task: TodayTask;
+  view: ListView;
+  index: number;
+  phase: "saving" | "done" | "undoing";
+  timer?: number;
+  undoToken?: string;
+};
 const held = shallowReactive(new Map<string, HeldRow>());
 const lists = computed(() => {
   const live = todayLists(rows.value, props.tracker.current, props.now);
@@ -49,15 +57,33 @@ const lists = computed(() => {
 async function complete(task: TodayTask): Promise<void> {
   if (props.blocked || !props.today.ok || held.has(task.id)) return;
   // Pin before the POST: the server may push its refreshed list before it replies.
-  const item = { task, view: view.value, index: lists.value[view.value].indexOf(task) };
+  const item: HeldRow = {
+    task,
+    view: view.value,
+    index: lists.value[view.value].findIndex((row) => row.id === task.id),
+    phase: "saving",
+  };
   held.set(task.id, item);
-  const ok = await props.taskAction("done", task.id);
+  const receipt = await props.taskAction("done", task.id);
   if (!held.has(task.id)) return; // unmounted during the write
-  if (ok) {
+  if (receipt) {
     const timer = window.setTimeout(() => held.delete(task.id), COMPLETION_GRACE_MS);
-    held.set(task.id, { ...item, timer });
+    held.set(task.id, { ...item, phase: "done", timer, undoToken: receipt.undoToken });
   } else {
     held.delete(task.id);
+  }
+}
+
+async function undo(id: string): Promise<void> {
+  const item = held.get(id);
+  if (props.blocked || !props.today.ok || item?.phase !== "done" || !item.undoToken) return;
+  clearTimeout(item.timer);
+  held.set(id, { ...item, phase: "undoing", undoToken: undefined, timer: undefined });
+  try {
+    await props.taskAction("undo-done", id, item.undoToken);
+  } finally {
+    // Only the live Today snapshot decides whether the task is back.
+    held.delete(id);
   }
 }
 onScopeDispose(() => {
@@ -192,13 +218,23 @@ function updateSchedule(kind: "snooze" | "clear-time"): void {
         </tr>
         <tr v-for="task in visible" :key="task.id">
           <td>
+            <button
+              v-if="held.get(task.id)?.undoToken"
+              type="button"
+              :disabled="blocked || !today.ok"
+              :aria-label="`撤销完成 ${task.title}`"
+              title="再点一次撤销完成"
+              @click="undo(task.id)"
+            >
+              ✓
+            </button>
             <span
-              v-if="held.has(task.id)"
+              v-else-if="held.has(task.id)"
               class="today-completion"
               role="img"
-              :aria-label="`${held.get(task.id)?.timer !== undefined ? '已完成' : '正在提交'} ${task.title}`"
+              :aria-label="`${held.get(task.id)?.phase === 'done' ? '已完成' : held.get(task.id)?.phase === 'undoing' ? '正在撤销' : '正在提交'} ${task.title}`"
             >
-              {{ held.get(task.id)?.timer !== undefined ? "✓" : "…" }}
+              {{ held.get(task.id)?.phase === "done" ? "✓" : "…" }}
             </span>
             <button
               v-else
@@ -231,6 +267,7 @@ function updateSchedule(kind: "snooze" | "clear-time"): void {
               </button>
               <span v-else class="today-tracking">{{ tracker.ok ? "计时中" : "待确认" }}</span>
             </template>
+            <span v-else-if="held.get(task.id)?.undoToken" class="today-tracking">可撤销</span>
           </td>
         </tr>
       </tbody>

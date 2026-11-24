@@ -9,6 +9,7 @@ import { getRequestListener } from "@hono/node-server";
 import { createServer as createViteServer } from "vite";
 
 import { createApp, type RenderPage } from "./app.ts";
+import { prepareLocalController } from "./controller.ts";
 import { computeBuildId } from "./buildId.ts";
 import { createPanelServices } from "./hub.ts";
 import { createLock, defaultLeasesFile } from "./lock.ts";
@@ -45,6 +46,7 @@ const vite = await createViteServer({
 // transition broadcast) — one instance, one source of truth. Same runtime
 // file as prod, so dev restarts keep the unlock too.
 const lock = await createLock({ file: defaultLeasesFile() });
+const startController = await prepareLocalController(lock);
 const { hub, focus } = await createPanelServices(build, lock);
 const app = createApp({
   build,
@@ -72,7 +74,8 @@ const honoListener = getRequestListener(app.fetch);
 handler = (req, res) => vite.middlewares(req, res, () => honoListener(req, res));
 
 httpServer.listen(PORT, HOST, () => {
+  const controller = startController?.({ hub, focus });
+  if (controller) httpServer.once("close", controller.stop);
+  wirePanelSocket(httpServer, hub, controller?.sample);
   process.stdout.write(`[mira-panel] dev server on http://${HOST}:${PORT}/ (build ${build})\n`);
 });
-// The /ws upgrade coexists with vite's HMR socket on the same server.
-wirePanelSocket(httpServer, hub);

@@ -5,10 +5,8 @@
 // transition. This module is the single seam the page redirects, the write
 // route, SSR bootstraps and the hub's cadence all read from.
 //
-// Persistence: leases live in memory plus a JSON file under XDG_RUNTIME_DIR
-// so `just deploy` restarts keep the unlock; a machine reboot clears the
-// runtime dir, which re-locks the panel — that is the deliberate cold-boot
-// safety property (and the last-resort escape hatch when a PIN is lost).
+// Persistence is boot-scoped: Linux uses its runtime directory; Darwin
+// validates the kernel boot-session UUID before restoring the cache.
 //
 // Crypto: none beyond plain comparisons. The PIN is a 4-digit home-panel
 // secret resolved at runtime from the panel's own store (env -> repo-root
@@ -18,8 +16,11 @@
 // defence, so it compares plainly with no ladder. See README's lock
 // section for the trust level.
 
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
 
 import {
   LOCK_LEASE_MS,
@@ -58,26 +59,34 @@ export interface LockView {
   onChange(cb: (locked: boolean) => void): () => void;
 }
 
+export type PresenceObservation = {
+  kind: "snapshot" | "edge";
+  state: "locked" | "unlocked" | "unknown";
+  generation?: string;
+  /** Only trusted local timestamps use the server clock domain. */
+  observedAt?: number;
+};
+
+type RemoteReport =
+  | boolean
+  | "handshake"
+  | "reset"
+  | { present: boolean; kind: "snapshot" | "edge"; generation?: string };
+type Goodbye = () => Promise<void>;
+
 export interface LockModule extends LockView {
   /** In-memory unlock edge, before persistence; used to cancel queued writes. */
   onUnlock(cb: () => void): () => void;
   /** Sync cached flag for SSR bootstrap: a PIN is configured. */
   pinConfigured(): boolean;
-  /** Drop every lease — the lock button. Persists + notifies. */
-  lockAll(): Promise<void>;
+  /** Explicit user lock: clear every lease and fence off automatic unlocks. */
+  lockAll(onGoodbye?: Goodbye): Promise<void>;
   /** Throttled PIN verification; issues the standard lease on success. */
   unlockWithPin(pin: string): Promise<UnlockResult>;
-  /** Controller presence: verified against PANEL_CONTROLLER_KEY (fresh read per call).
-   *  present:true issues/renews the short presence lease; present:false is the
-   *  controller's screen locking — the one presence event that clears EVERY
-   *  lease, the kiosk PIN lease included. A presence lease that merely lapses
-   *  (goodbye lost) prunes only itself: a kiosk PIN lease always runs out its
-   *  own clock. */
-  setPresence(
-    key: string,
-    present: boolean,
-    onGoodbye?: () => Promise<void>,
-  ): Promise<PresenceResult>;
+  /** Authenticated HTTP reports and trusted local observations share one reducer. */
+  setPresence(key: string, report: RemoteReport, onGoodbye?: Goodbye): Promise<PresenceResult>;
+  observePresence(observation: PresenceObservation, onGoodbye?: Goodbye): Promise<void>;
+  presenceGeneration(): string;
   /** Re-read the PIN file once; boot awaits it to warm the cache. */
   warm(): Promise<void>;
 }
@@ -86,6 +95,8 @@ export interface LockOptions {
   /** Lease table file. Persistence is best-effort: failures degrade to
    *  memory-only with a single stderr note, never a crash. */
   file: string;
+  /** Darwin boot identity; null disables disk state when identity is unavailable. */
+  bootSession?: string | null;
   /** Kiosk lease duration; defaults to LOCK_LEASE_MS (injectable for tests). */
   leaseMs?: number;
   /** Controller presence lease duration; defaults to PRESENCE_LEASE_MS. */
@@ -101,8 +112,13 @@ export interface LockOptions {
   now?: () => number;
 }
 
+type ManualHold = "await-lock" | "await-unlock" | null;
 interface PersistedShape {
   leases: Record<string, number>;
+  bootSession?: string;
+  manualHold: ManualHold;
+  screenLockSeen: boolean;
+  leaveIssued: boolean;
 }
 
 const KIOSK_DEVICE = "kiosk";
@@ -114,6 +130,17 @@ export const CONTROLLER_DEVICE = "controller";
 
 export async function createLock(opts: LockOptions): Promise<LockModule> {
   const file = opts.file;
+  const bootSession =
+    opts.bootSession === undefined && process.platform === "darwin"
+      ? darwinBootSession()
+      : opts.bootSession;
+  let generation = randomUUID();
+  let manualHold: ManualHold = null;
+  let manualAt = -Infinity;
+  let lastLocalSample = -Infinity;
+  let screenLockSeen = false;
+  let leaveIssued = false;
+  let unlockEpoch = 0;
   const leaseMs = opts.leaseMs ?? LOCK_LEASE_MS;
   const presenceLeaseMs = opts.presenceLeaseMs ?? PRESENCE_LEASE_MS;
   const now = opts.now ?? Date.now;
@@ -134,25 +161,64 @@ export async function createLock(opts: LockOptions): Promise<LockModule> {
   // ------------------------------------------------------------ persistence
 
   let persistBroken = false;
+  let writes = Promise.resolve();
 
-  async function persist(): Promise<void> {
-    try {
-      await mkdir(dirname(file), { recursive: true });
-      const tmp = join(dirname(file), `.${Math.random().toString(36).slice(2)}.tmp`);
-      await writeFile(tmp, JSON.stringify({ leases } satisfies PersistedShape));
-      await rename(tmp, file);
-    } catch (err) {
-      if (!persistBroken) {
-        persistBroken = true;
-        process.stderr.write(`[mira-panel] lock persistence degraded to memory (${err})\n`);
+  function persist(): Promise<void> {
+    if (bootSession === null) return Promise.resolve();
+    // In-memory transitions never wait for I/O. Serialize durable snapshots so
+    // a late rename from a renewal cannot replace a newer manual lock.
+    const state = JSON.stringify({
+      leases,
+      bootSession,
+      manualHold,
+      screenLockSeen,
+      leaveIssued,
+    } satisfies PersistedShape);
+    writes = writes.then(async () => {
+      const tmp = `${file}.${randomUUID()}.tmp`;
+      try {
+        await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+        await writeFile(tmp, state, { flag: "wx", mode: 0o600 });
+        await rename(tmp, file);
+      } catch (err) {
+        if (!persistBroken) {
+          persistBroken = true;
+          process.stderr.write(`[mira-panel] lock persistence degraded to memory (${err})\n`);
+        }
+      } finally {
+        await rm(tmp, { force: true }).catch(() => {});
       }
-    }
+    });
+    return writes;
   }
 
   async function restore(): Promise<void> {
+    if (bootSession === null) return;
     try {
       const parsed = JSON.parse(await readFile(file, "utf8")) as Partial<PersistedShape>;
-      if (parsed && typeof parsed.leases === "object") leases = pruneLeases(parsed.leases, now());
+      if (parsed.bootSession !== bootSession || !parsed.leases || typeof parsed.leases !== "object")
+        return;
+      if (
+        parsed.manualHold != null &&
+        parsed.manualHold !== "await-lock" &&
+        parsed.manualHold !== "await-unlock"
+      )
+        return;
+      manualHold = parsed.manualHold ?? null;
+      screenLockSeen = parsed.screenLockSeen === true;
+      leaveIssued = parsed.leaveIssued === true;
+      // Legacy Linux files have only { leases }. Never restore a grant from
+      // an unknown device, corrupt deadline, or another Darwin boot.
+      for (const device of [KIOSK_DEVICE, CONTROLLER_DEVICE]) {
+        const until = parsed.leases[device];
+        if (
+          !manualHold &&
+          typeof until === "number" &&
+          Number.isSafeInteger(until) &&
+          until > now()
+        )
+          leases[device] = until;
+      }
     } catch {
       // missing/corrupt file -> locked; the next transition rewrites it
     }
@@ -167,6 +233,10 @@ export async function createLock(opts: LockOptions): Promise<LockModule> {
     // reads never announce, only the timer does.
     const nowMs = now();
     return !Object.values(leases).some((until) => until > nowMs);
+  }
+
+  function announce(locked: boolean): void {
+    for (const cb of listeners) cb(locked);
   }
 
   function armExpiry(): void {
@@ -186,7 +256,7 @@ export async function createLock(opts: LockOptions): Promise<LockModule> {
       leases = pruneLeases(leases, now());
       if (wasUnlocked && Object.keys(leases).length === 0) {
         void persist();
-        for (const cb of listeners) cb(true);
+        announce(true);
       } else {
         armExpiry(); // other leases still running
       }
@@ -203,18 +273,33 @@ export async function createLock(opts: LockOptions): Promise<LockModule> {
    *  exactly once (renewals of a live lease stay silent). */
   async function issueAndNotify(device: string, ms: number): Promise<void> {
     const wasLocked = isLocked();
+    const epoch = wasLocked ? ++unlockEpoch : unlockEpoch;
+    leaveIssued = false;
     issueLease(device, ms);
     if (wasLocked) for (const cb of unlockListeners) cb();
     await persist();
-    if (wasLocked && !isLocked()) for (const cb of listeners) cb(false);
+    if (wasLocked && epoch === unlockEpoch && !isLocked()) announce(false);
   }
 
-  function lockAll(): Promise<void> {
-    const wasUnlocked = Object.keys(leases).length > 0;
+  async function clearLeases(onGoodbye?: Goodbye): Promise<void> {
+    // A hello can observe an in-memory grant before its pending disk write
+    // broadcasts the unlock. Always close that grant for those subscribers.
+    const hadLease = Object.keys(leases).length > 0;
     leases = {};
+    armExpiry();
+    const shouldLeave = onGoodbye && !leaveIssued;
+    if (shouldLeave) leaveIssued = true;
     const done = persist();
-    if (wasUnlocked) for (const cb of listeners) cb(true);
-    return done;
+    if (hadLease) announce(true);
+    await Promise.all([done, shouldLeave ? onGoodbye() : undefined]);
+  }
+
+  function lockAll(onGoodbye?: Goodbye): Promise<void> {
+    const wasUnlocked = !isLocked();
+    manualHold = "await-lock";
+    manualAt = now();
+    generation = randomUUID();
+    return clearLeases(wasUnlocked ? onGoodbye : undefined);
   }
 
   async function unlockWithPin(pin: string): Promise<UnlockResult> {
@@ -233,26 +318,87 @@ export async function createLock(opts: LockOptions): Promise<LockModule> {
       return { ok: false, configured };
     }
     failures = 0;
+    manualHold = null;
     await issueAndNotify(KIOSK_DEVICE, leaseMs);
     return { ok: true };
   }
 
+  async function applyPresence(
+    { kind, state }: PresenceObservation,
+    cycleEligible: boolean,
+    onGoodbye?: Goodbye,
+  ): Promise<void> {
+    if (state === "unknown" || (kind === "snapshot" && state === "locked")) {
+      // Reconcile only the controller's grant; a level is never a goodbye.
+      if (!(CONTROLLER_DEVICE in leases)) return;
+      delete leases[CONTROLLER_DEVICE];
+      leases = pruneLeases(leases, now());
+      armExpiry();
+      if (isLocked()) announce(true);
+      await persist();
+      return;
+    }
+    if (state === "locked") {
+      if (screenLockSeen) return;
+      screenLockSeen = true;
+      if (cycleEligible && manualHold === "await-lock") manualHold = "await-unlock";
+      await clearLeases(onGoodbye);
+      return;
+    }
+    const previouslyLocked = screenLockSeen;
+    screenLockSeen = false;
+    if (manualHold) {
+      if (!(cycleEligible && kind === "edge" && manualHold === "await-unlock")) {
+        if (previouslyLocked) await persist();
+        return;
+      }
+      manualHold = null;
+    }
+    await issueAndNotify(CONTROLLER_DEVICE, presenceLeaseMs);
+  }
+
+  async function observePresence(
+    observation: PresenceObservation,
+    onGoodbye?: Goodbye,
+  ): Promise<void> {
+    const { generation: observedGeneration, observedAt } = observation;
+    if (observedGeneration !== undefined && observedGeneration !== generation) return;
+    if (observedAt !== undefined) {
+      if (!Number.isFinite(observedAt) || observedAt <= manualAt || observedAt < lastLocalSample)
+        return;
+      lastLocalSample = observedAt;
+    }
+    await applyPresence(observation, true, onGoodbye);
+  }
+
   async function setPresence(
     key: string,
-    present: boolean,
-    onGoodbye?: () => Promise<void>,
+    report: RemoteReport,
+    onGoodbye?: Goodbye,
   ): Promise<PresenceResult> {
-    // Fresh read per call, like the PIN: provisioning/rotating the key in
-    // .env takes effect on the next presence POST, no restart.
+    // Re-read per call so rotation takes effect without restarting either end.
     const expected = await readControllerKey();
     if (expected === null) return { ok: false, reason: "unconfigured" };
     if (key !== expected) return { ok: false, reason: "wrong" };
-    if (!present) {
-      // Lock synchronously before a verified goodbye can trigger an SP write.
-      await Promise.all([lockAll(), onGoodbye?.()]);
-      return { ok: true };
+    if (typeof report === "boolean") {
+      // A legacy positive report might just be a renewal; it cannot prove
+      // a new physical screen cycle after a manual lock.
+      await applyPresence(
+        { state: report ? "unlocked" : "locked", kind: report ? "snapshot" : "edge" },
+        false,
+        onGoodbye,
+      );
+    } else if (report === "reset") {
+      // Start a new sender stream: no timed-out POST from the previous
+      // connection may land behind a fresh reconnect snapshot.
+      generation = randomUUID();
+    } else if (report !== "handshake" && report.generation === generation) {
+      await applyPresence(
+        { state: report.present ? "unlocked" : "locked", kind: report.kind },
+        true,
+        onGoodbye,
+      );
     }
-    await issueAndNotify(CONTROLLER_DEVICE, presenceLeaseMs);
     return { ok: true };
   }
 
@@ -270,6 +416,8 @@ export async function createLock(opts: LockOptions): Promise<LockModule> {
     lockAll,
     unlockWithPin,
     setPresence,
+    observePresence,
+    presenceGeneration: () => generation,
     warm,
     onUnlock(cb) {
       unlockListeners.add(cb);
@@ -282,7 +430,31 @@ export async function createLock(opts: LockOptions): Promise<LockModule> {
   };
 }
 
-/** Default lease file: XDG_RUNTIME_DIR dies on reboot — that is the point. */
-export function defaultLeasesFile(): string {
-  return join(process.env.XDG_RUNTIME_DIR ?? "/run/user/1000", "mira-panel", "leases.json");
+function darwinBootSession(): string | null {
+  try {
+    const uuid = execFileSync("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 2_000,
+    }).trim();
+    if (/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(uuid)) return uuid;
+  } catch {
+    /* Fail closed: no cross-boot restore when identity is unavailable. */
+  }
+  process.stderr.write("[mira-panel] boot session unavailable; using in-memory leases\n");
+  return null;
+}
+
+export function defaultLeasesFile(
+  platform = process.platform,
+  runtime = process.env.XDG_RUNTIME_DIR,
+  home = homedir(),
+): string {
+  const dir =
+    platform === "darwin"
+      ? join(home, "Library/Caches")
+      : runtime && isAbsolute(runtime)
+        ? runtime
+        : `/run/user/${process.getuid?.() ?? 0}`;
+  return join(dir, "mira-panel", "leases.json");
 }

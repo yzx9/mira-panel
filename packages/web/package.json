@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build --outDir dist/client && vite build --ssr src/entry-server.ts --outDir dist/server",
+    "build": "vite build --outDir dist/client && vite build --ssr src/entry-server.ts --outDir dist/server && vite build ../kiosk --base /kiosk/",
     "typecheck": "vue-tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {

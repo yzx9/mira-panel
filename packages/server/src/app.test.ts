@@ -270,8 +270,63 @@ test("only an explicit lock or verified Mac goodbye can request a stop", async (
   assert.deepEqual(focusEvents, ["return"]);
   await post("/api/presence", { key: "device", present: false }); // authentic even after expiry
   assert.deepEqual(focusEvents, ["return", "leave"]);
-  await post("/api/presence", { key: "device", present: true });
+  await post("/api/presence", { key: "device", present: true }); // legacy renewal is not a cycle
+  assert.equal(lock.isLocked(), true);
+  await post("/api/unlock", { pin: "1234" });
   await post("/api/lock");
+  assert.deepEqual(focusEvents, ["return", "leave", "return", "leave"]);
+});
+
+test("manual lock fences old remote reports and releases only for a current screen cycle", async () => {
+  const { app, lock, focusEvents } = await testApp(["1234"], "device");
+  const post = (body: object, headers: Record<string, string> = WRITE) =>
+    app.request("/api/presence", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    });
+  const handshake = { key: "device", kind: "handshake" };
+  assert.equal((await post(handshake, {})).status, 400);
+  assert.equal((await post({ ...handshake, key: "wrong" })).status, 403);
+  const report = (kind: string, present: boolean, generation?: string) =>
+    post({ key: "device", kind, present, generation });
+  const token = async (reset = false) => {
+    const response = await post({ ...handshake, reset });
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { generation: string };
+    assert.equal(typeof body.generation, "string");
+    return body.generation;
+  };
+  const before = await token();
+  await report("snapshot", true, before);
+  assert.deepEqual(focusEvents, ["return"]);
+  await app.request("/api/lock", { method: "POST", headers: WRITE });
+  const current = await token();
+  assert.notEqual(current, before);
+  for (const generation of [before, undefined]) {
+    await report("edge", false, generation);
+    await report("edge", true, generation);
+  }
+  await report("snapshot", false, current);
+  await report("edge", true, current); // no real post-lock departure yet
+  await post({ key: "device", present: true });
+  await report("snapshot", true, current);
+  assert.equal(lock.isLocked(), true);
+  assert.deepEqual(focusEvents, ["return", "leave"]);
+  await report("edge", false, current);
+  await report("edge", false, current);
+  await report("snapshot", true, current); // a helper restart is not an unlock edge
+  assert.equal(lock.isLocked(), true);
+  await report("edge", true, current);
+  assert.equal(lock.isLocked(), false);
+  await report("snapshot", true, current);
+  assert.deepEqual(focusEvents, ["return", "leave", "return"]);
+  const next = await token(true);
+  assert.notEqual(next, current);
+  await report("edge", false, next);
+  await report("snapshot", true, current); // canceled POST from previous connection
+  await report("edge", false, next); // duplicate goodbye
+  assert.equal(lock.isLocked(), true);
   assert.deepEqual(focusEvents, ["return", "leave", "return", "leave"]);
 });
 

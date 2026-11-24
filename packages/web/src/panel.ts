@@ -3,6 +3,7 @@ import { useRouter } from "vue-router";
 import { tabTitle, type TabId } from "@mira-panel/shared";
 import type { Bootstrap } from "./app";
 import type { UsageDetailKind } from "./components/glm/usageDetails";
+import { kioskChild } from "./kiosk";
 import { useClock } from "./composables/useClock";
 import { useLock } from "./composables/useLock";
 import { usePanelState } from "./composables/usePanelState";
@@ -15,7 +16,8 @@ function createPanelStore({ state: initial, locked: initialLock, pinConfigured }
   const tab = computed<TabId>(() =>
     locked.value ? "clock" : (router.currentRoute.value.name as TabId),
   );
-  const transport = usePanelState(initial, tab, locked);
+  const kiosk = kioskChild();
+  const transport = usePanelState(initial, tab, locked, kiosk);
   const { state, currentTopic } = transport;
   const { clockNow } = useClock(initial.now);
   const displayNow = computed(() => Math.max(clockNow.value, state.value.now));
@@ -44,18 +46,50 @@ function createPanelStore({ state: initial, locked: initialLock, pinConfigured }
   );
   watch(locked, async (value) => {
     if (value) {
-      lockState.rememberTab();
+      if (kiosk) kiosk.tabs.locked();
+      else lockState.rememberTab();
       if (router.currentRoute.value.name !== "clock") await router.replace({ name: "clock" });
-    } else {
+    } else if (!kiosk) {
       const back = lockState.consumeTab();
       if (back) await router.replace(back);
       if (!locked.value) transport.refresh(true);
     }
   });
+  // Post-flush: the lock and routed DOM must reflect this exact hello before
+  // the parent can reveal them. Restoring another tab requires its own hello.
+  if (kiosk)
+    watch(
+      transport.receivedHello,
+      (matched) => {
+        if (!matched) return;
+        if (!locked.value) {
+          const back = kiosk.tabs.confirmed(tab.value);
+          if (back) {
+            void router.replace({ name: back });
+            return;
+          }
+        }
+        kiosk.ready();
+      },
+      { flush: "post" },
+    );
+  const reloadPage = () => {
+    if (kiosk) kiosk.reload();
+    else location.reload();
+  };
   watch(tab, (value) => {
     if (typeof document !== "undefined") document.title = tabTitle(value);
   });
-  return { tab, ...lockState, ...transport, ...actions, displayNow, pinConfigured, usageDetail };
+  return {
+    tab,
+    reloadPage,
+    ...lockState,
+    ...transport,
+    ...actions,
+    displayNow,
+    pinConfigured,
+    usageDetail,
+  };
 }
 
 const panelKey: InjectionKey<ReturnType<typeof createPanelStore>> = Symbol("panel");

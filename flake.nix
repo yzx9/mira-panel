@@ -84,6 +84,15 @@
         };
     in
     {
+      packages = forAll (system: {
+        mira-panel = import ./nix/package.nix {
+          pkgs = nixpkgs.legacyPackages.${system};
+          src = self.outPath;
+        };
+      });
+      homeManagerModules.panelHost = import ./nix/panel-host.nix { inherit self screenWatchFor; };
+      nixosModules.panelKiosk = import ./nix/panel-kiosk.nix { inherit self; };
+
       devShells = forAll (
         system:
         let
@@ -128,8 +137,7 @@
                 KeepAlive = true;
                 EnvironmentVariables = {
                   PANEL_URL = cfg.panelUrl;
-                }
-                // presenceEnvFor lib cfg screenWatch;
+                } // presenceEnvFor lib cfg screenWatch;
               };
             };
           };
@@ -165,8 +173,7 @@
                 KeepAlive = true;
                 EnvironmentVariables = {
                   PANEL_URL = cfg.panelUrl;
-                }
-                // presenceEnvFor lib cfg screenWatch;
+                } // presenceEnvFor lib cfg screenWatch;
               };
             };
           };

@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { serve } from "@hono/node-server";
 
 import { createApp, type RenderPage } from "./app.ts";
+import { prepareLocalController } from "./controller.ts";
 import { computeBuildId } from "./buildId.ts";
 import { createPanelServices } from "./hub.ts";
 import { createLock, defaultLeasesFile } from "./lock.ts";
@@ -55,6 +56,7 @@ try {
 // The lock is shared by the app (routes, SSR) and the hub (cadence,
 // transition broadcast) — one instance, one source of truth.
 const lock = await createLock({ file: defaultLeasesFile() });
+const startController = await prepareLocalController(lock);
 const { hub, focus } = await createPanelServices(build, lock);
 const app = createApp({
   build,
@@ -67,9 +69,11 @@ const app = createApp({
 });
 
 const server = serve({ fetch: app.fetch, port: PORT, hostname: HOST }, () => {
+  const controller = startController?.({ hub, focus });
+  if (controller) server.once("close", controller.stop);
+  wirePanelSocket(server, hub, controller?.sample);
   process.stdout.write(`[mira-panel] panel on http://${HOST}:${PORT}/ (build ${build})\n`);
 });
-wirePanelSocket(server, hub);
 
 // Warm the slow sources at boot: Tavily pays a proxy round trip and DeepSeek
 // may rotate keys on the first call — do it before the first GLM-tab SSR

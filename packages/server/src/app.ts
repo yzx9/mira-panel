@@ -138,8 +138,7 @@ export function createApp(deps: AppDeps): Hono {
   // ladder, so bursts are throttled here rather than at the route.
   app.post("/api/lock", async (c) => {
     if (c.req.header("X-Panel-Write") !== "1") return c.text("Missing X-Panel-Write header", 400);
-    const wasUnlocked = !deps.lock.isLocked();
-    await Promise.all([deps.lock.lockAll(), wasUnlocked ? deps.focus.leave() : undefined]);
+    await deps.lock.lockAll(() => deps.focus.leave());
     return c.json({ ok: true });
   });
 
@@ -167,16 +166,30 @@ export function createApp(deps: AppDeps): Hono {
   // an unlock channel; the long random device key is the whole gate.
   app.post("/api/presence", async (c) => {
     if (c.req.header("X-Panel-Write") !== "1") return c.text("Missing X-Panel-Write header", 400);
-    let body: { key?: unknown; present?: unknown };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.text("Bad JSON body", 400);
-    }
-    if (typeof body.key !== "string" || typeof body.present !== "boolean")
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body.key !== "string") return c.text("Bad body", 400);
+    let report: Parameters<LockModule["setPresence"]>[1];
+    if (
+      body.kind === "handshake" &&
+      body.present === undefined &&
+      body.generation === undefined &&
+      (body.reset === undefined || typeof body.reset === "boolean")
+    ) {
+      report = body.reset ? "reset" : "handshake";
+    } else if (typeof body.present !== "boolean") {
       return c.text("Bad body", 400);
-    const result = await deps.lock.setPresence(body.key, body.present, () => deps.focus.leave());
-    if (result.ok) return c.json({ ok: true });
+    } else if (body.kind === undefined && body.generation === undefined) {
+      report = body.present;
+    } else if (
+      (body.kind === "snapshot" || body.kind === "edge") &&
+      (body.generation === undefined || typeof body.generation === "string")
+    ) {
+      report = { present: body.present, kind: body.kind, generation: body.generation };
+    } else {
+      return c.text("Bad body", 400);
+    }
+    const result = await deps.lock.setPresence(body.key, report, () => deps.focus.leave());
+    if (result.ok) return c.json({ ok: true, generation: deps.lock.presenceGeneration() });
     return c.text(
       result.reason === "wrong" ? "Wrong device key" : "Device key not configured",
       result.reason === "wrong" ? 403 : 503,

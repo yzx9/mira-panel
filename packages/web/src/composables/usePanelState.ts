@@ -12,12 +12,14 @@ import {
   type TabId,
   type TopicId,
 } from "@mira-panel/shared";
+import type { KioskChild } from "../kiosk.ts";
 import { usePanelCache } from "./panelCache.ts";
 
 export function usePanelState(
   initial: PanelState,
   tab: Readonly<Ref<TabId>>,
   locked: Ref<boolean>,
+  kiosk: KioskChild,
 ) {
   const hidden = ref(false);
   const { state, hasTopic, apply, purge } = usePanelCache(initial, tab, locked, hidden);
@@ -34,7 +36,8 @@ export function usePanelState(
 
   let socket: WebSocket | undefined;
   let subscriptionId = 0;
-  let receivedHello = false;
+  const receivedHello = ref(false);
+  let stopKiosk: (() => void) | undefined;
   let nextRequestId = 0;
   let pendingManual: number | undefined;
   let attempts = 0;
@@ -45,7 +48,8 @@ export function usePanelState(
   let reloading = false;
 
   function invalidate(): void {
-    receivedHello = false;
+    receivedHello.value = false;
+    kiosk?.pending();
     clearReadiness();
   }
 
@@ -78,7 +82,7 @@ export function usePanelState(
       if (level === oldLevel && target === desired) return;
       if (level !== oldLevel) {
         if (level) purge();
-        if (target === desired && receivedHello) {
+        if (!kiosk && target === desired && receivedHello.value) {
           // An acknowledged clock stream has no private topics. Keep its
           // timer live across lock edges; the return trip selects its own tab.
           clearReadiness();
@@ -122,6 +126,7 @@ export function usePanelState(
     }
     switch (msg?.type) {
       case "hello":
+        if (typeof msg.locked !== "boolean" || typeof msg.build !== "string" || !msg.build) return;
         // A deploy or a lock is never made irrelevant by a later tab click.
         // Conversely an obsolete *unlock* must not disclose private data.
         if (msg.build && msg.build !== state.value.build) reloading = true;
@@ -129,33 +134,35 @@ export function usePanelState(
         if (reloading) {
           hidden.value = true;
           invalidate();
-          location.reload();
+          if (kiosk) kiosk.reload();
+          else location.reload();
           return;
         }
         if (msg.subscriptionId !== subscriptionId) return;
         locked.value = msg.locked;
         // A lock transition may have synchronously requested another tab.
         if (msg.subscriptionId !== subscriptionId) return;
-        receivedHello = true;
+        receivedHello.value = true;
         lockConfirmed.value = true;
         hidden.value = false;
         connectionNotice.value = null;
         break;
       case "locked":
-        locked.value = msg.locked;
+        if (typeof msg.locked === "boolean") locked.value = msg.locked;
         break;
       case "update":
-        if (!receivedHello || !TOPICS_FOR_TAB[desired].includes(msg.topic)) return;
+        if (!receivedHello.value || !TOPICS_FOR_TAB[desired].includes(msg.topic)) return;
         apply(msg);
         if (!locked.value) current.add(msg.topic);
         break;
       case "ack":
-        if (receivedHello && pendingManual !== undefined && msg.requestId === pendingManual) {
+        if (receivedHello.value && pendingManual !== undefined && msg.requestId === pendingManual) {
           pendingManual = undefined;
           refreshNotice.value = activeStale() ? "⚠ 部分数据过期" : "已检查数据";
         }
         break;
       case "ping":
+        if (receivedHello.value) kiosk?.heartbeat();
         break;
     }
   }
@@ -193,7 +200,11 @@ export function usePanelState(
       lockConfirmed.value = false;
       invalidate();
       connectionNotice.value = "⚠ 连接断开";
-      scheduleReconnect();
+      if (kiosk) {
+        hidden.value = true;
+        purge();
+        kiosk.offline();
+      } else scheduleReconnect();
     };
     ws.onerror = () => {
       if (live()) ws.close();
@@ -223,14 +234,19 @@ export function usePanelState(
     connect();
   };
   onMounted(() => {
+    // Hydrate SSR identically in all browsers; an embedded document remains
+    // covered, and never uses the SSR exception for write readiness.
+    if (kiosk) clearReadiness();
     connect();
     watchdog = setInterval(() => {
       if (socket && Date.now() - lastMessageAt > WATCHDOG_MS) socket.close();
     }, 15_000);
-    window.addEventListener("online", onOnline);
+    if (kiosk) stopKiosk = kiosk.listen(connect);
+    else window.addEventListener("online", onOnline);
   });
   onScopeDispose(() => {
     disposed = true;
+    stopKiosk?.();
     clearInterval(watchdog);
     clearTimeout(retryTimer);
     if (typeof window !== "undefined") window.removeEventListener("online", onOnline);
@@ -242,6 +258,7 @@ export function usePanelState(
     currentTopic,
     connected,
     lockConfirmed,
+    receivedHello,
     connectionNotice,
     refreshNotice,
     refresh,

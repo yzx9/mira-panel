@@ -3,8 +3,8 @@
 BOOX Mira 电子纸面板（树莓派 kiosk 的落地页），一个**全高双栏（左侧 30% 页签与操作、右侧详情）**的应用。
 
 - **服务地址：** `http://<panel-host>:15932`（面板主机，监听 `0.0.0.0:15932`）
-- **树莓派侧：** `hosts/<kiosk-host>/cage.nix` 的 Firefox kiosk 直接打开上面这个 URL
-- **防火墙：** `hosts/<panel-host>/networking.nix` 已放行 `<lan-subnet> → 15932`（无需改动）
+- **树莓派侧：** 需要离线时钟时，让 Firefox 打开本机 `http://127.0.0.1:15933/kiosk/`；其他浏览器仍可直连面板。
+- **防火墙：** 仅向可信局域网开放面板端口；SP Desktop REST 和 Pi 的 kiosk 入口都留在各自回环地址。
 
 ## 仓库结构（npm workspaces monorepo）
 
@@ -16,6 +16,8 @@ mira-panel/
 └── packages/
     ├── shared/   # @mira-panel/shared — PanelState 视图模型、WS 订阅契约（topic/消息）、格式化器、常量
     ├── server/   # @mira-panel/server — Hono 应用 + 订阅 hub + 四个纯取数数据层 + SSR 外壳拼装
+    ├── companion/ # macOS 屏幕事件、系统通知与分机上报入口
+    ├── kiosk/    # Pi 本机提供的离线时钟和在线页交接逻辑
     └── web/      # @mira-panel/web  — Vue 3.6 RC 全 Vapor 组件，SSR + 水合
 ```
 
@@ -34,16 +36,16 @@ devShell 提供 `nodejs_24`（原生 type-stripping 跑 `.ts`，无需编译）�
 
 ## 常用命令
 
-| 命令                        | 作用                                                                             |
-| --------------------------- | -------------------------------------------------------------------------------- |
-| `npm run dev`               | 开发：单进程 = node:http + Vite 中间件（SSR/HMR）+ Hono（API/静态兜底）          |
-| `npm run build`             | 产出 `packages/web/dist/client`（含哈希资产的外壳）+ `dist/server`（SSR bundle） |
-| `npm start`                 | 生产：Hono 直接跑（需先 `npm run build`）                                        |
-| `npm run typecheck`         | 三个包串联的 tsc / vue-tsc 检查（运行时不做类型检查，这是唯一门禁）              |
-| `npm test`                  | shared 格式化器 + server 数据层解析 + hub 订阅行为的黄金用例（node:test）        |
-| `npm run fmt` / `fmt:check` | oxfmt 全仓格式化 / 校验                                                          |
+| 命令                        | 作用                                                                            |
+| --------------------------- | ------------------------------------------------------------------------------- |
+| `npm run dev`               | 开发：单进程 = node:http + Vite 中间件（SSR/HMR）+ Hono（API/静态兜底）         |
+| `npm run build`             | 产出在线页 `packages/web/dist/{client,server}` 和离线入口 `packages/kiosk/dist` |
+| `npm start`                 | 生产：Hono 直接跑（需先 `npm run build`）                                       |
+| `npm run typecheck`         | 三个包串联的 tsc / vue-tsc 检查（运行时不做类型检查，这是唯一门禁）             |
+| `npm test`                  | shared 格式化器 + server 数据层解析 + hub 订阅行为的黄金用例（node:test）       |
+| `npm run fmt` / `fmt:check` | oxfmt 全仓格式化 / 校验                                                         |
 
-服务进程管理走 `justfile`：`just status`（监听 + 健康检查）、`just restart`（重启）、
+Linux 主 checkout 的服务进程管理走 `justfile`：`just status`（监听 + 健康检查）、`just restart`（重启）、
 `just deploy`（构建 + 重启，merge 之后用它）、`just logs`。重启逻辑在
 `scripts/restart-service.sh`：按端口找进程 → kill → 从**主 checkout** setsid 拉起新进程
 → healthz 验证。脚本会在 git worktree 里直接拒绝执行——从 worktree 起的服务在 worktree
@@ -51,6 +53,34 @@ devShell 提供 `nodejs_24`（原生 type-stripping 跑 `.ts`，无需编译）�
 `just restart force`（等价于 `restart-service.sh --force` / `FORCE=1`；预览自动经
 `PANEL_ENV_FILE` 继承主 checkout 的 `.env`，见「安全」节），合并后记得从
 主 checkout `just deploy` 替换掉它。
+
+## Mac 主服务 + 可离线的树莓派
+
+**Mac（Home Manager）：** 在已登录的图形会话运行主服务，和 Super Productivity Desktop 同机。主服务自己监听屏幕状态、发通知，不要再启动同一台 Mac 上的 companion。登录前、睡眠时和离开家时不要求主服务可达。
+
+```nix
+imports = [ mira-panel.homeManagerModules.panelHost ];
+services.mira-panel-host = {
+  enable = true;
+  envFile = "${config.home.homeDirectory}/.config/mira-panel/panel.env";
+};
+```
+
+`envFile` 是自行提供的私有文件的绝对路径（权限 0600），不是 Nix path。设好本机 `SUPER_PRODUCTIVITY_API`、Desktop REST token、`PANEL_PIN` 和所需数据源；Codex 需要该登录用户的 CLI 登录态及可找到的 `CODEX_BIN`。本机监听不需要 `PANEL_CONTROLLER_KEY`。`notifications = false` 仅静音；`localController = false` 关闭本机控制器。源码方式仍可 `npm run build` 后 `npm start`；Darwin 默认监听，若未提供编译好的 `PANEL_SCREEN_HELPER` 则需要系统 Swift 工具链。预览实例可用**进程环境变量** `PANEL_LOCAL_CONTROLLER=0` 禁用；`PANEL_NOTIFICATIONS=0` 仅静音。Linux 继续支持服务端 + 独立 Mac companion。
+
+**树莓派（NixOS）：** 本地服务直接提供极小的时钟页面，将在线面板和 `/ws` 同源转发给 Mac，不运行第二套任务服务，也不保管任何面板密钥。
+
+```nix
+imports = [ mira-panel.nixosModules.panelKiosk ];
+services.mira-panel-kiosk = {
+  enable = true;
+  upstream = "http://<panel-host>:15932"; # 换成配置中的稳定 LAN 地址
+};
+```
+
+在仓库外的 `hosts/<kiosk-host>/cage.nix` 将 Firefox 启动地址改为 `http://127.0.0.1:15933/kiosk/`，并让启动 Firefox 的服务 `Requires=` / `After=mira-panel-kiosk.service`。不要等待 Mac 或 `network-online` 才启动时钟。Mac 不可达时，刷新、重启浏览器和重启 Pi 都能看到 Pi 的日期和时间（断电冷启动后的绝对时间准确性需要 RTC 或独立校时）。在线页面加载且收到本次订阅的锁态确认后才接管显示；离线不缓存私有 SSR，不排队写操作。
+
+**切换和回退：** 先构建两端、检查 Pi 离线启动，再停旧服务和重复 companion 后启用 Mac 主服务。专注状态要接续时，在停止写入后迁移 `focus.json`，不要复制租约或把 `.env` 放入 Nix store。测试带走 Mac、离线刷新，再带回已解锁的 Mac；还要用手动锁定、Mac 锁屏各测一次。回退时先停新写入者，再恢复原服务、companion 与 kiosk URL。`/healthz` 只代表后端在运行，不能代替页面和 WS 验收。
 
 ## 页面结构
 
@@ -106,21 +136,21 @@ README，出现在电子纸上就是噪声。
 
 ### 路由
 
-| 路径                                                                                                            | 作用                                                                                                                                                                                                                               |
-| --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/`、`/clock`、`/index.html`                                                                                    | 时钟页（SSR，首页，bootstrap 只嵌 rail 所需的瘦切片）                                                                                                                                                                              |
-| `/glm`                                                                                                          | LLM 面板（SSR，bootstrap 含 GLM quota/usage、Codex、DeepSeek、Tavily）                                                                                                                                                             |
-| `/today`（旧 `/vikunja` 重定向）                                                                                | 今日待办与番茄钟（SSR）                                                                                                                                                                                                            |
-| `/ws`                                                                                                           | **稳态数据通道**（WebSocket，见「刷新契约」）：页面声明当前 tab 的 topic，hub 按各源自有节奏推送；锁/解锁转移也在这条通道广播                                                                                                      |
-| `/api/raw`                                                                                                      | hub 里每个源的缓存状态（ok/stale/error/原始 payload）+ 客户端视口（调试用）                                                                                                                                                        |
-| `/api/today/tasks/:id/done`、`/api/today/tasks/:id/undo-done`、`/api/today/tasks/:id/start`、`/api/today/pause` | POST 完成任务、凭本次回执撤销完成、开始或切换计时、停止计时并进入休息。需要 `X-Panel-Write: 1`，锁定态 403                                                                                                                         |
-| `/api/today/tasks/:id/snooze`、`/api/today/tasks/:id/clear-time`                                                | POST `{"scheduledAt":…}`：按当前计划时间核对，推迟 15 分钟或取消具体开始时间。需要 `X-Panel-Write: 1`，锁定态 403，计划已变 409                                                                                                    |
-| `/api/today/review`                                                                                             | POST `{"startedAt":…, "decision":"credit" 或 "ignore"}`：补记合格的锁屏时段，或只清除面板提示。需要 `X-Panel-Write: 1`，锁定态 403；省略 `decision` 等同于忽略                                                                     |
-| `/api/lock`                                                                                                     | 写路径（POST）：锁定面板（清空全部租约）。要求 `X-Panel-Write: 1` 头                                                                                                                                                               |
-| `/api/unlock`                                                                                                   | 写路径（POST）：`{"pin":"…"}` 校验通过后签发 30 分钟解锁租约。要求 `X-Panel-Write: 1` 头；错 PIN 403（连败指数退避）、未配置 503                                                                                                   |
-| `/api/presence`                                                                                                 | 写路径（POST）：主控设备在场声明 `{"key":…,"present":…}`。`present:true` 续 5 分钟主控租约（设备 "controller"）（屏幕解锁期间每 2 分钟一次），`present:false` 立即清空全部租约。要求 `X-Panel-Write: 1` 头；错 key 403、未配置 503 |
-| `/healthz`                                                                                                      | `ok`                                                                                                                                                                                                                               |
-| `/<file>`                                                                                                       | 静态文件（`packages/server/public/` 与 web 构建产物）                                                                                                                                                                              |
+| 路径                                                                                                            | 作用                                                                                                                                                           |
+| --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/`、`/clock`、`/index.html`                                                                                    | 时钟页（SSR，首页，bootstrap 只嵌 rail 所需的瘦切片）                                                                                                          |
+| `/glm`                                                                                                          | LLM 面板（SSR，bootstrap 含 GLM quota/usage、Codex、DeepSeek、Tavily）                                                                                         |
+| `/today`（旧 `/vikunja` 重定向）                                                                                | 今日待办与番茄钟（SSR）                                                                                                                                        |
+| `/ws`                                                                                                           | **稳态数据通道**（WebSocket，见「刷新契约」）：页面声明当前 tab 的 topic，hub 按各源自有节奏推送；锁/解锁转移也在这条通道广播                                  |
+| `/api/raw`                                                                                                      | hub 里每个源的缓存状态（ok/stale/error/原始 payload）+ 客户端视口（调试用）                                                                                    |
+| `/api/today/tasks/:id/done`、`/api/today/tasks/:id/undo-done`、`/api/today/tasks/:id/start`、`/api/today/pause` | POST 完成任务、凭本次回执撤销完成、开始或切换计时、停止计时并进入休息。需要 `X-Panel-Write: 1`，锁定态 403                                                     |
+| `/api/today/tasks/:id/snooze`、`/api/today/tasks/:id/clear-time`                                                | POST `{"scheduledAt":…}`：按当前计划时间核对，推迟 15 分钟或取消具体开始时间。需要 `X-Panel-Write: 1`，锁定态 403，计划已变 409                                |
+| `/api/today/review`                                                                                             | POST `{"startedAt":…, "decision":"credit" 或 "ignore"}`：补记合格的锁屏时段，或只清除面板提示。需要 `X-Panel-Write: 1`，锁定态 403；省略 `decision` 等同于忽略 |
+| `/api/lock`                                                                                                     | 写路径（POST）：锁定面板（清空全部租约）。要求 `X-Panel-Write: 1` 头                                                                                           |
+| `/api/unlock`                                                                                                   | 写路径（POST）：`{"pin":"…"}` 校验通过后签发 30 分钟解锁租约。要求 `X-Panel-Write: 1` 头；错 PIN 403（连败指数退避）、未配置 503                               |
+| `/api/presence`                                                                                                 | 远端主控设备握手、报告屏幕事件或当前快照；真实锁屏清租约，解锁按手动锁状态签发或续期。需要 `X-Panel-Write: 1` 与设备钥；错 key 403、未配置 503。               |
+| `/healthz`                                                                                                      | `ok`                                                                                                                                                           |
+| `/<file>`                                                                                                       | 静态文件（`packages/server/public/` 与 web 构建产物）                                                                                                          |
 
 `/api/state`（及 `/api/usage` 别名）已随 60 秒轮询一起退役：稳态数据全部走 `/ws` 推送。
 
@@ -172,7 +202,7 @@ codex app-server --stdio        # JSON-RPC：initialize → initialized
 
 1. 在正在运行的 SP 桌面端打开 **Settings → Misc → Enable local REST API**，取得本机 REST token（不是 SuperSync token）。
 2. 确保面板服务所在机器能连接该接口。如果桌面与面板分机运行，使用仅绑定面板回环地址的 SSH 隧道；不要把完整 REST 接口或 token 暴露给局域网。
-3. 在面板 `.env` 配置 `SUPER_PRODUCTIVITY_API`（隧道入口的 HTTP(S) origin，**不带路径**）和 `SUPER_PRODUCTIVITY_TOKEN`。无默认地址；每次请求读取，token 不进浏览器，也不会经环境代理或重定向转发。
+3. 在面板 `.env` 配置 `SUPER_PRODUCTIVITY_API`（同机时为 SP 的回环 HTTP(S) origin，分机时为隧道入口，**不带路径**）和 `SUPER_PRODUCTIVITY_TOKEN`。无默认地址；每次请求读取，token 不进浏览器，也不会经环境代理或重定向转发。
 
 - `GET /tasks?tagId=TODAY&includeDone=true` 按 SP 的逻辑日确定成员。「待办」用 `GET /tags` 的 `TODAY.taskIds` 手排，漏排项补到末尾；「稍后」按 SP 默认规则列出今天还没到点的定时任务，按父项与子项中的最早计划时间排序。子项在组内按父项顺序缩进；因子项排在稍后，父项可能出现在两组。两组独立翻页，每页最多 8 项，左侧总数不重复计数。标题下显示 `+项目 #标签 @截止`（项目名来自 `GET /projects`，虚拟 `TODAY` 不显示）；计划开始时间仍在原列。右侧的 `20m/1h` 是累计用时／预计用时，未估时为 `—`。勾选会立即提交；成功后该行显示 ✓，保留 15 秒。看到「可撤销」时，再点同一勾号即可恢复为未完成，不会重新开始计时。翻页不重置这 15 秒；离开「今天」、刷新整页或超时后，需在桌面 App 撤销。如果 SP 未提供可核对的完成记录，勾号仅作回执。
 - 在列表点 ▶ 或在计划开始提醒中点「立刻开始」，确认开始计时后，面板回到「待办」第一页。今天在本浏览器最近开始的待办排在最前，暂停后仍保留位置；子任务连同父项一起提前。刷新页面保留当天顺序，工作日结束后恢复手排。「稍后」仍按计划时间排序，不改动 SP 桌面端的顺序。
@@ -308,17 +338,14 @@ GET https://api.tavily.com/usage
   5 分钟 TTL 兜底：主控租约超时**只回收它自己**，kiosk 的 PIN 租约照常走完自己的
   30 分钟（PIN 解锁的时长承诺只有显式 goodbye、锁定按钮或到期才能终结）。key 为
   `PANEL_CONTROLLER_KEY` 明文比对（长随机钥即防线，无退避梯），每次请求现读。
-  kiosk 手动锁定后 companion 会听到 `locked:true` 广播并**暂停续租**，屏幕下次解锁、
-  或面板再次解锁的广播会恢复续租——否则下一个续租 tick 会悄悄翻掉锁定按钮
+  手动锁定单独记录在服务端。租约自然到期后，一次新的「Mac 已解锁」快照即可恢复；手动锁定后则必须输入 PIN 或确实观察到新的屏幕锁定→解锁周期。启动、唤醒、重连或旧请求本身不能解除手动锁。
 - **PIN**：4 位，存**面板自管 `.env`** 的 `PANEL_PIN=…`（环境变量同名优先；每次尝试
   现读，补配后无需重启即可解锁）。未配置时锁定
   按钮只闪「未配置解锁 PIN」不真锁（防把自己锁在门外；bootstrap 的 `pinConfigured`
   即此防呆位）
 - **防穷举**：1 万空间靠**连败指数退避**兜底（400ms × 2^(n-1)、封顶 10 分钟；成功或
   15 分钟无尝试清零）——真正的防线是退避而不是比较本身
-- **持久化与逃生口**：租约表在内存 + `${XDG_RUNTIME_DIR}/mira-panel/leases.json`
-  （转移时覆写），`just deploy`/崩溃重启不丢解锁；**重启机器 = 全部回锁**（runtime
-  目录被清空），忘 PIN 的第一逃生口是补配 `.env`，最后逃生口是重启机器
+- **持久化**：Linux 使用 `${XDG_RUNTIME_DIR}/mira-panel/leases.json`；Mac 使用私有缓存目录并校验系统启动标识。进程重启保留同次系统启动的有效状态，机器重启不恢复旧租约。本机控制器需重新采样才可签发在场租约。忘 PIN 可修改服务端私有配置。
 - **信任层级**（如实）：局域网明文 HTTP，同网段抓包可截获 PIN——与既有君子协定同层；
   收紧手段是加 TLS/反代，与本机制的密码学选型无关。本期刻意不用 JWT/公私钥：单一
   验证方（服务器即锁）拓扑下它们没有买主，接缝留在 `lock.ts` 的
@@ -331,21 +358,9 @@ GET https://api.tavily.com/usage
 「面板已解锁（GLM 5h 池 N% · 今日待办 N 项）」（摘要来自缓存更新，尽力而为、
 不强绑）。断线退避重连 + 看门狗，与面板页同契约。
 
-配置 `enablePresence` 后它同时是**在场传感器**。"主控设备"是一个**角色**而非某台
-机器——当前由你的 Mac 承担，将来迁到别的设备只需两件事：该设备跑一个同协议的
-screen helper（按行输出 `locked`/`unlocked`，`screen-watch.swift` 是 macOS 实现）
+配置 `enablePresence` 后它同时是**在场传感器**。Mac 的 Swift helper 区分屏幕锁定/解锁事件和当前状态快照；启动、唤醒、网络恢复以及续租时重新查询。未知状态不自动解锁。远端 companion 使用设备钥握手，将本次报告与服务端的手动锁定版本绑定；重复快照不会再触发离开宽限。升级服务端后，旧式客户端仍可上报在场，但不能用普通续租撤销手动锁定。
 
-- 同值的 `PANEL_CONTROLLER_KEY` 密钥文件；服务端与 companion 主体零改动：
-
-* `screen-watch.swift`（~20 行，flake 在 Mac 上用 swiftc 编译）监听
-  `com.apple.screenIsLocked/Unlocked` 分布式通知，按行输出当前态；首行是启动时的
-  最佳已知状态（`CGSessionCopyCurrentDictionary`，查询失败保持沉默 → companion 按
-  锁定处理，fail-safe）
-* companion 拉起 helper 按行读 stdout：`unlocked` → 立即 `present:true` + 每 2 分钟
-  续；`locked` → `present:false`；helper 崩溃按 1s→60s 翻倍重生，**无法启动则 presence
-  自动关闭**，退化为纯通知器（不破坏现有功能）
-* 密钥从 `controllerKeyFile` 指定的**单行文件**每次请求现读（设备侧 agenix/gopass 管理，当前是你的 Mac，
-  launchd 不展开 `~`）；key 不符（403）只影响 presence，通知照常
+`controllerKeyFile` 是每次请求现读的单行私有文件；错钥只影响在场上报，通知照常。
 
 本仓库 flake 带两个等价模块（同一组选项，两边都生成 GUI 会话的 launchd 用户级
 agent）——系统层的 nix-darwin 模块，或家庭目录层的 home-manager 模块：

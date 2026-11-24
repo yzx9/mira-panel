@@ -11,7 +11,7 @@
     "build": "npm run build -w @mira-panel/web",
     "start": "npm run start -w @mira-panel/server",
     "typecheck": "npm run typecheck -w @mira-panel/shared && npm run typecheck -w @mira-panel/server && npm run typecheck -w @mira-panel/web && npm run typecheck -w @mira-panel/companion",
-    "test": "npm run test -w @mira-panel/shared && npm run test -w @mira-panel/server",
+    "test": "npm run test -w @mira-panel/shared && npm run test -w @mira-panel/server && node --test 'packages/kiosk/*.test.ts'",
     "fmt": "oxfmt .",
     "fmt:check": "oxfmt --check ."
   },

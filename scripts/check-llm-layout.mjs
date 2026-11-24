@@ -87,6 +87,7 @@ async function openFixture(
     locked = false,
     pinConfigured = true,
     manualFrames = false,
+    kiosk,
   } = {},
 ) {
   const context = await browser.newContext({
@@ -103,10 +104,16 @@ async function openFixture(
       /\/api\/(unlock|today\/(review|tasks\/[a-zA-Z0-9_-]+\/(start|done|undo-done|snooze|clear-time)))$/.test(
         msg.location().url,
       ) && /status of (403|409|502)\b/.test(msg.text());
-    if (!expectedWriteError && (msg.type() === "error" || /hydration|mismatch/i.test(msg.text())))
+    const expectedAssetError = kiosk && /status of 502|module script.*MIME/i.test(msg.text());
+    if (
+      !expectedAssetError &&
+      !expectedWriteError &&
+      (msg.type() === "error" || /hydration|mismatch/i.test(msg.text()))
+    )
       errors.push(msg.text());
   });
-  await page.clock.setFixedTime(now);
+  if (kiosk) await page.clock.install({ time: now });
+  else await page.clock.setFixedTime(now);
   const events = new EventEmitter();
   const messages = { subscribe: [], refresh: [] };
   let connection;
@@ -151,7 +158,14 @@ async function openFixture(
   });
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url());
-    if (url.pathname.startsWith("/assets/")) {
+    if (kiosk && url.pathname.startsWith("/kiosk/")) {
+      const path = url.pathname.slice("/kiosk/".length) || "index.html";
+      await route.fulfill({ path: join(root, "packages/kiosk/dist", path) });
+    } else if (kiosk?.fault === "http" || (kiosk?.fault === "js" && url.pathname.endsWith(".js"))) {
+      await route.fulfill({ status: 502, contentType: "text/plain", body: "Offline fixture" });
+    } else if (kiosk?.fault === "css" && url.pathname.endsWith(".css")) {
+      await route.fulfill({ contentType: "text/css", body: "/* interrupted stylesheet */" });
+    } else if (url.pathname.startsWith("/assets/")) {
       await route.fulfill({ path: join(client, url.pathname) });
     } else if (url.pathname.startsWith("/api/")) {
       await route.fulfill({ status: 501, body: "No fixture for this API route" });
@@ -160,8 +174,8 @@ async function openFixture(
       await route.fulfill({ contentType: "text/html", body: html });
     }
   });
-  await page.goto("http://mira-panel.invalid/" + (tab === "clock" ? "" : tab));
-  if (js) await received("subscribe", 0);
+  await page.goto("http://mira-panel.invalid/" + (kiosk ? "kiosk/" : tab === "clock" ? "" : tab));
+  if (js && !kiosk) await received("subscribe", 0);
   await page.evaluate(() => document.fonts.ready);
   return {
     context,
@@ -453,6 +467,106 @@ async function checkSsrRoutes(tasks) {
   }
   await context.close();
 }
+async function checkKiosk(tasks) {
+  const kiosk = { fault: "http" };
+  const { page, context, received, send, hello, errors, counts, disconnect } = await openFixture(
+    state,
+    {
+      tab: "clock",
+      kiosk,
+      manualFrames: true,
+    },
+  );
+  const frame = page.frameLocator("iframe");
+  const offline = async () => {
+    await page.waitForFunction(() => !document.querySelector("iframe:not([inert])"));
+    assert.match(await page.locator("time").textContent(), /^\d{2}:\d{2}$/);
+  };
+  const online = async () => page.locator("iframe:not([inert])").waitFor();
+  const next = async (index, tab) => {
+    const sub = await received("subscribe", index);
+    assert.equal(sub.tab, tab);
+    return sub;
+  };
+  try {
+    await offline();
+    const stamp = await page.locator("time").textContent();
+    await page.clock.fastForward(60_000);
+    assert.notEqual(await page.locator("time").textContent(), stamp);
+    await screenshot(page, "kiosk-offline");
+    // Firefox refresh while the Mac is gone must load another local document.
+    await page.reload();
+    await offline();
+    await page.evaluate(() => localStorage.setItem("mira-panel-kiosk-tab", "today"));
+    kiosk.fault = "js";
+    await page.reload();
+    await offline();
+    assert.equal(counts().connections, 0);
+    kiosk.fault = "css";
+    await page.clock.fastForward(30_001);
+    await page.clock.fastForward(1_001);
+    hello(await next(0, "clock"));
+    // A missing stylesheet must not reveal the page even after a matching hello.
+    hello(await next(1, "today"));
+    await page.waitForFunction(() => !document.querySelector("iframe"));
+    kiosk.fault = null;
+    await page.clock.fastForward(2_001);
+    const clock = await next(2, "clock");
+    send({ type: "hello", build: state.build, locked: false, subscriptionId: 0 });
+    await offline();
+    hello(clock);
+    const today = await next(3, "today");
+    await offline();
+    hello(today);
+    await online();
+    await frame.locator('a[href="/today"][aria-current="page"]').waitFor();
+    const task = frame.getByRole("button", { name: "完成 示例任务 1", exact: true });
+    send({ type: "update", topic: "today:full", now, data: tasks.today });
+    send({ type: "update", topic: "today:tracker", now, data: tasks.tracker });
+    assert.ok(!(await task.count()) || (await task.isDisabled()));
+    send({ type: "update", topic: "today:focus", now, data: tasks.focus });
+    await frame.locator('button[aria-label="完成 示例任务 1"]:enabled').waitFor();
+    await screenshot(page, "kiosk-online");
+    const doc = counts().documents;
+    await disconnect();
+    await offline();
+    await page.clock.fastForward(4_001);
+    const back = await next(4, "today");
+    send({ type: "hello", build: state.build, locked: true, subscriptionId: back.subscriptionId });
+    const safe = await next(5, "clock");
+    await offline();
+    send({ type: "hello", build: state.build, locked: true, subscriptionId: safe.subscriptionId });
+    await online();
+    await frame.getByRole("button", { name: "解锁", exact: true }).waitFor();
+    assert.equal(await task.count(), 0);
+    assert.equal(counts().documents, doc, "same build retains its online document");
+    send({ type: "locked", locked: false });
+    hello(await next(6, "clock"));
+    hello(await next(7, "today"));
+    await online();
+    send({ type: "hello", build: "different", locked: false, subscriptionId: 0 });
+    await page.waitForFunction(() => !document.querySelector("iframe"));
+    await page.clock.fastForward(8_001);
+    hello(await next(8, "clock"));
+    hello(await next(9, "today"));
+    await online();
+    assert.equal(counts().documents, doc + 1);
+    await page.clock.fastForward(135_001); // half-open WS; no close frame or pings
+    await offline();
+    await page.clock.fastForward(16_001);
+    hello(await next(10, "today"));
+    await online();
+    assert.equal(counts().documents, doc + 1);
+    assert.equal(await page.locator("iframe").count(), 1);
+    assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), {
+      "mira-panel-kiosk-tab": "today",
+    });
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+}
+
 // Drive the wire one frame at a time: navigating never waits for a hello, a
 // fetch, or even one replayed topic. A matching hello fences the FIFO stream;
 // updates themselves intentionally have no request/subscription identifier.
@@ -1038,6 +1152,7 @@ try {
   tasks.focus = { phase: "work", startedAt: now - 12 * 60_000, endsAt: now + 13 * 60_000 };
   await checkSsrRoutes(tasks);
   await checkStartRecency(tasks);
+  await checkKiosk(tasks);
   await checkNavigation(tasks);
   const noJsToday = await openFixture(tasks, { tab: "today", js: false });
   assert.equal(TODAY_PAGE_ROWS, 8);
@@ -1749,7 +1864,7 @@ try {
   await assertFits(noJs.page);
   await noJs.context.close();
   console.log(
-    `Panel browser acceptance passed (${checks} layout checks; route history, cache replay, lock, PIN, tasks, dialogs and concurrent SSR).`,
+    `Panel browser acceptance passed (${checks} layout checks; kiosk cold boot/recovery, route history, cache replay, lock, PIN, tasks, dialogs and concurrent SSR).`,
   );
 } finally {
   await browser.close();

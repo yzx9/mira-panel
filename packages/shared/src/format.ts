@@ -76,3 +76,12 @@ export const fmtMonthDay = (d: Date): string => `${d.getMonth() + 1}月${d.getDa
 
 /** "星期四" — from getDay() so it never depends on ICU/locale data. */
 export const fmtWeekday = (d: Date): string => WEEKDAYS[d.getDay()];
+
+/** The same minute and date on the online panel and the Pi's standalone clock. */
+export function clockFace(now: number) {
+  const date = new Date(now);
+  return {
+    time: fmtTime(date),
+    date: `${date.getFullYear()}年${fmtMonthDay(date)} ${fmtWeekday(date)}`,
+  };
+}

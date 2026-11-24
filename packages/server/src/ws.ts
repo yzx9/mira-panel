@@ -25,7 +25,7 @@ interface UpgradeServer {
   listenerCount(event: "upgrade"): number;
 }
 
-export function wirePanelSocket(server: UpgradeServer, hub: Hub): void {
+export function wirePanelSocket(server: UpgradeServer, hub: Hub, onConnect?: () => void): void {
   const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
 
   server.on("upgrade", (req, socket: Duplex, head: Buffer) => {
@@ -37,6 +37,7 @@ export function wirePanelSocket(server: UpgradeServer, hub: Hub): void {
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
+      onConnect?.(); // request a live local sensor reading; never block the hello
       const conn = hub.attach((msg) => ws.send(JSON.stringify(msg)));
       ws.on("message", (raw) => conn.message(raw.toString()));
       ws.on("close", () => conn.close());

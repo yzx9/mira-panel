@@ -6,10 +6,16 @@
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 
-import { backoffDelayMs, createLock, pruneLeases, type LockModule } from "./lock.ts";
+import {
+  backoffDelayMs,
+  createLock,
+  defaultLeasesFile,
+  pruneLeases,
+  type LockModule,
+} from "./lock.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -106,6 +112,21 @@ test("unlock hooks run at lease issuance before the public broadcast", async () 
   assert.deepEqual(events, ["issued", "broadcast"]);
 });
 
+test("a subscriber joining during a pending grant gets the lock fence before I/O settles", async () => {
+  const { lock, file } = await testLock(["1234"], 60_000);
+  const grant = lock.observePresence({ kind: "snapshot", state: "unlocked" });
+  assert.equal(lock.isLocked(), false);
+  const events: boolean[] = [];
+  lock.onChange((value) => events.push(value));
+  const manual = lock.lockAll();
+  assert.deepEqual(events, [true]);
+  await Promise.all([grant, manual]);
+  assert.deepEqual(events, [true]);
+  const restored = await createLock({ file, readPin: async () => null });
+  await restored.observePresence({ kind: "snapshot", state: "unlocked" });
+  assert.equal(restored.isLocked(), true);
+});
+
 test("lease expiry re-locks and notifies; lockAll does the same on demand", async () => {
   const { lock } = await testLock(["1234"], 40);
   const events: boolean[] = [];
@@ -184,7 +205,7 @@ test("persistence failure degrades to memory without crashing", async () => {
   assert.equal(lock.isLocked(), false);
 });
 
-test("persisted file shape stays {leases}", async () => {
+test("persisted file retains the existing lease table", async () => {
   const { lock, file } = await testLock(["1234"], 60_000);
   await lock.unlockWithPin("1234");
   const parsed = JSON.parse(await readFile(file, "utf8")) as { leases: Record<string, number> };
@@ -192,6 +213,86 @@ test("persisted file shape stays {leases}", async () => {
 });
 
 // ------------------------------------------------------------ presence
+
+test("a Darwin cache is private to one boot; a missing boot identity restores nothing", async () => {
+  const file = await tmpFile();
+  assert.equal(
+    defaultLeasesFile("darwin", undefined, dirname(file)),
+    join(dirname(file), "Library/Caches/mira-panel/leases.json"),
+  );
+  assert.equal(
+    defaultLeasesFile("linux", dirname(file)),
+    join(dirname(file), "mira-panel/leases.json"),
+  );
+  const open = (bootSession: string | null) =>
+    createLock({ file, bootSession, readPin: async () => "1234" });
+  const first = await open("boot-a");
+  await first.unlockWithPin("1234");
+  const second = await open("boot-a");
+  assert.equal(second.isLocked(), false);
+  for (const boot of ["boot-b", null]) assert.equal((await open(boot)).isLocked(), true);
+  await second.lockAll();
+  const held = await open("boot-a");
+  assert.notEqual(held.presenceGeneration(), second.presenceGeneration());
+  await held.observePresence({ kind: "snapshot", state: "unlocked" });
+  assert.equal(held.isLocked(), true);
+  const fresh = await open("boot-b");
+  await fresh.observePresence({ kind: "snapshot", state: "unlocked" });
+  assert.equal(fresh.isLocked(), false);
+});
+
+test("a fresh local observation reconciles only the controller grant, without a synthetic goodbye", async () => {
+  const file = await tmpFile();
+  let now = 100;
+  const open = () =>
+    createLock({ file, now: () => now, presenceLeaseMs: 50, readPin: async () => "1234" });
+  const first = await open();
+  await first.observePresence({ kind: "snapshot", state: "unlocked" });
+  const second = await open();
+  const leave = async () => {
+    assert.fail("snapshot cannot start the focus grace");
+  };
+  await second.observePresence({ kind: "snapshot", state: "unknown" }, leave);
+  assert.equal(second.isLocked(), true);
+  await second.observePresence({ kind: "snapshot", state: "unlocked" }, leave);
+  now += 60;
+  assert.equal(second.isLocked(), true);
+  await second.observePresence({ kind: "snapshot", state: "unlocked" }, leave);
+  assert.equal(second.isLocked(), false); // TTL expiry is not a manual hold
+  await second.unlockWithPin("1234");
+  for (const state of ["locked", "unknown"] as const) {
+    await second.observePresence({ kind: "snapshot", state }, leave);
+    assert.equal(second.isLocked(), false);
+  }
+});
+
+test("old local observations cannot arm a hold; a duplicate goodbye cannot revoke a later PIN", async () => {
+  const file = await tmpFile();
+  let now = 10;
+  const lock = await createLock({ file, now: () => now, readPin: async () => "1234" });
+  const events: boolean[] = [];
+  lock.onChange((v) => events.push(v));
+  let departures = 0;
+  const edge = (state: "locked" | "unlocked", observedAt: number) =>
+    lock.observePresence({ kind: "edge", state, observedAt }, async () => {
+      departures++;
+    });
+  await lock.lockAll(); // explicit lock while already locked
+  await edge("locked", now); // timestamp cannot prove it was after manual lock
+  await edge("unlocked", ++now);
+  assert.equal(lock.isLocked(), true);
+  await edge("locked", ++now);
+  await edge("unlocked", now - 1); // buffered stale unlock
+  assert.equal(lock.isLocked(), true);
+  await edge("unlocked", ++now);
+  assert.equal(lock.isLocked(), false);
+  await edge("locked", ++now);
+  await lock.unlockWithPin("1234");
+  await edge("locked", ++now); // duplicate of same screen lock
+  assert.equal(lock.isLocked(), false);
+  assert.deepEqual(events, [false, true, false]);
+  assert.equal(departures, 2);
+});
 
 test("setPresence verifies the device key: unconfigured and wrong never unlock", async () => {
   const unconfigured = await testLock(["1234"], 60_000, { key: null });

@@ -234,8 +234,6 @@ export interface Hub {
   /** Clear the cache, then fetch now — the write route's completion answer.
    *  Subscribers receive the same push. */
   forceRefresh(source: SourceName): Promise<AnySourceState>;
-  /** Fire-and-forget fetch (boot warm-up of the slow sources). */
-  touch(source: SourceName): void;
   /** Every source's cached state, for /api/raw. */
   dump(): Record<string, AnySourceState>;
   /** Register a connection; returns its message/close handles. */
@@ -558,9 +556,6 @@ export function createHub(
       if (run.inflight) await run.inflight.catch(() => undefined);
       // A failed post-write readback keeps last-good data, visibly stale.
       return tick(run);
-    },
-    touch(source) {
-      void tick(runs[source]);
     },
     dump() {
       const out: Record<string, AnySourceState> = {};

@@ -74,11 +74,3 @@ const server = serve({ fetch: app.fetch, port: PORT, hostname: HOST }, () => {
   wirePanelSocket(server, hub, controller?.sample);
   process.stdout.write(`[mira-panel] panel on http://${HOST}:${PORT}/ (build ${build})\n`);
 });
-
-// Warm the slow sources at boot: Tavily pays a proxy round trip and DeepSeek
-// may rotate keys on the first call — do it before the first GLM-tab SSR
-// pass, not during it. The hub never rejects and a warmed source serves its
-// snapshot to the first subscriber without a wait, so fire-and-forget is
-// safe. GLM/Today stay on-demand (a landing clock tab does not need them).
-hub.touch("deepseek");
-hub.touch("tavily");

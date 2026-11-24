@@ -27,7 +27,6 @@ const stubHub = {
   get: () => Promise.resolve(NEVER),
   peek: () => null,
   forceRefresh: () => Promise.resolve(NEVER),
-  touch: () => undefined,
   dump: () => ({ today: NEVER, "today-stats": NEVER, tracker: NEVER, focus: NEVER, tavily: NEVER }),
   attach: () => ({ message: () => undefined, close: () => undefined }),
 } as unknown as Hub;

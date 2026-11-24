@@ -62,8 +62,7 @@
 
             controllerKeyFile = mkOption {
               type = types.str;
-              default = "";
-              example = "/Users/you/.config/mira-panel/controller.key";
+              example = "/Users/<user>/.config/mira-panel/controller.key";
               description = ''
                 Absolute path of the one-line device key file. A string, NOT
                 a path: types.path would copy the secret into the nix store.
@@ -75,12 +74,11 @@
       # Presence env vars, shared by both companion modules.
       presenceEnvFor =
         lib: cfg: screenWatch:
-        lib.optionalAttrs (cfg.enablePresence && cfg.controllerKeyFile != "") {
-          PANEL_SCREEN_HELPER = "${screenWatch}";
-          # The KEY lives in this file (agenix/gopass-managed, chmod 600);
-          # a plain string on purpose — a path would copy it into the
-          # world-readable nix store.
+        {
+          # Required for notifications as well as presence. Do not copy this file into the store.
           PANEL_CONTROLLER_KEY_FILE = cfg.controllerKeyFile;
+        } // lib.optionalAttrs cfg.enablePresence {
+          PANEL_SCREEN_HELPER = "${screenWatch}";
         };
     in
     {

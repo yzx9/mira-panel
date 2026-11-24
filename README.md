@@ -141,6 +141,8 @@ README，出现在电子纸上就是噪声。
 | `/healthz`                                                                                                      | `ok`                                                                                                                                                           |
 | `/<file>`                                                                                                       | 静态文件（`packages/server/public/` 与 web 构建产物）                                                                                                          |
 
+浏览器的读取和写入都要求验证（见「首次访问」）。`POST /api/browser/enroll` 签发 Cookie，`GET /api/browser/status` 查询凭证是否有效。远端 companion 只连接 `/ws/controller`，不使用浏览器 Cookie。
+
 `/api/state`（及 `/api/usage` 别名）已随 60 秒轮询一起退役：稳态数据全部走 `/ws` 推送。
 
 ## 数据来源
@@ -302,6 +304,12 @@ GET https://api.tavily.com/usage
 - **取数失败时**：保留上一次数值 + 标「⚠ 数据陈旧」；**首次就失败**的源也会推送
   错误形状（空切片 + stale 标记），而不是永远沉默——面板绝不整页空白
 
+## 首次访问：验证浏览器（30 天）
+
+先在服务端私有配置中设置 `PANEL_PIN`。每个新的浏览器配置文件（包括树莓派 kiosk）首次打开任意面板页面，只会收到验证页，不会收到面板数据，即使 Mac 此刻已解锁。输入 PIN 后回到原地址，浏览器用仅限当前主机的 `HttpOnly; SameSite=Strict` Cookie 记住这次验证，固定 30 天，不因访问续期。清 Cookie、换浏览器或到期都需重新验证；未配置 PIN 不开放首次访问。
+
+浏览器保存的是随机令牌，不是 PIN、PIN 的摘要或 JWT。服务端只把令牌摘要及到期时间保存在 `${XDG_STATE_HOME:-~/.local/state}/mira-panel/browser-trust.json`（0600）；服务或机器重启不丢失信任。更换 PIN 不会清除已签发的凭证。**验证浏览器不等于解锁面板**：验证不发放解锁租约，日常锁屏也不会让浏览器忘记凭证。
+
 ## 锁定模式（服务端租约 + PIN 解锁）
 
 锁是**服务端权威的租约表**（`packages/server/src/lock.ts`），不是 cookie、也不是客户端
@@ -335,21 +343,18 @@ GET https://api.tavily.com/usage
 - **防穷举**：1 万空间靠**连败指数退避**兜底（400ms × 2^(n-1)、封顶 10 分钟；成功或
   15 分钟无尝试清零）——真正的防线是退避而不是比较本身
 - **持久化**：Linux 使用 `${XDG_RUNTIME_DIR}/mira-panel/leases.json`；Mac 使用私有缓存目录并校验系统启动标识。进程重启保留同次系统启动的有效状态，机器重启不恢复旧租约。本机控制器需重新采样才可签发在场租约。忘 PIN 可修改服务端私有配置。
-- **信任层级**（如实）：局域网明文 HTTP，同网段抓包可截获 PIN——与既有君子协定同层；
-  收紧手段是加 TLS/反代，与本机制的密码学选型无关。本期刻意不用 JWT/公私钥：单一
-  验证方（服务器即锁）拓扑下它们没有买主，接缝留在 `lock.ts` 的
-  `authorize → Lease` 一个函数后面
+- **传输安全**：仅在可信局域网保留 HTTP 兼容；明文链路可泄露 PIN 和可重放的浏览器凭证。如果在反代终止 HTTPS，请设置 `PANEL_SECURE_COOKIE=1`，让反代保留原始 `Host` 并转发 WebSocket，确保后端端口不能被绕过。不要单靠四位 PIN 对公网开放，远程使用建议走 VPN 或另加身份认证。
 
 ### 主控设备 companion（通知器 + 在场传感器）
 
 `packages/companion`——零 npm 依赖的 Node 脚本（Node ≥ 22 的全局 WebSocket），常驻
-连接面板 `/ws`：收 `locked:true` 弹「面板已锁定」，收 `locked:false` 弹
+连接面板 `/ws/controller`（由 `panelUrl` 自动定位），先验证设备钥再接收通知：收 `locked:true` 弹「面板已锁定」，收 `locked:false` 弹
 「面板已解锁（GLM 5h 池 N% · 今日待办 N 项）」（摘要来自缓存更新，尽力而为、
 不强绑）。断线退避重连 + 看门狗，与面板页同契约。
 
 配置 `enablePresence` 后它同时是**在场传感器**。Mac 的 Swift helper 区分屏幕锁定/解锁事件和当前状态快照；启动、唤醒、网络恢复以及续租时重新查询。未知状态不自动解锁。远端 companion 使用设备钥握手，将本次报告与服务端的手动锁定版本绑定；重复快照不会再触发离开宽限。升级服务端后，旧式客户端仍可上报在场，但不能用普通续租撤销手动锁定。
 
-`controllerKeyFile` 是每次请求现读的单行私有文件；错钥只影响在场上报，通知照常。
+`controllerKeyFile` 是单行私有文件，重连及上报时现读；即使只要通知也需要正确设备钥。本机 Mac 控制器不经过这个网络入口，不需要配置它。
 
 本仓库 flake 带两个等价模块（同一组选项，两边都生成 GUI 会话的 launchd 用户级
 agent）——系统层的 nix-darwin 模块，或家庭目录层的 home-manager 模块：
@@ -359,9 +364,8 @@ imports = [ mira-panel.darwinModules.panelCompanion ];      # 或 homeManagerMod
 services.mira-panel-companion = {
   enable = true;
   panelUrl = "ws://<面板主机>:15932/ws";
-  # 在场自动解锁（可选）：
-  enablePresence = true;
-  controllerKeyFile = "/Users/<你>/.config/mira-panel/controller.key";  # 单行密钥，chmod 600
+  controllerKeyFile = "/Users/<你>/.config/mira-panel/controller.key";  # 通知也必需，chmod 600
+  enablePresence = true;  # 可选，在场自动解锁
 };
 ```
 
@@ -443,8 +447,8 @@ ARTIFACT_DIR="$TMPDIR/mira-llm-layout" node scripts/check-llm-layout.mjs
 并要求无 JS 首屏可读、零水合告警、主区和弹窗无滚动溢出。
 
 验收要点：截图符合目标布局、没有非预期变化；浏览器控制台零水合告警；
-`curl -s /glm | grep 亿` 无 JS 也能读到真实数字；`curl -I` 200 无 body、
-`curl -X POST` 405（例外见路由表中的写路径，均要求 `X-Panel-Write: 1`；任务写路径锁定态 403）。用模拟任务验收勾选、开始、切换、到点提醒、休息后手动重新开始与断线，避免影响真实工时。
+携带已验证的测试 Cookie 请求 `/glm`，无 JS 也能读到真实数字；不带 Cookie 则只有验证页。`curl -I` 无 body，
+已验证但不支持的方法返回 405（例外见路由表中的写路径，均要求 `X-Panel-Write: 1`；任务写路径锁定态 403）。用模拟任务验收勾选、开始、切换、到点提醒、休息后手动重新开始与断线，避免影响真实工时。
 
 ## 安全
 
@@ -470,8 +474,7 @@ ARTIFACT_DIR="$TMPDIR/mira-llm-layout" node scripts/check-llm-layout.mjs
 
 ### 信任层级
 
-- **面板无独立账号认证**（写路径只有明确列出的任务操作、锁定、PIN 解锁和主控设备在场声明）：局域网内
-  任何设备在解锁时可操作任务，也可锁定面板——与锁定机制的信任层级一致（家用可接受）。
+- **浏览器准入与面板锁独立**：浏览器先通过 `/api/browser/enroll`（POST）验证 PIN，再访问页面、API 与 `/ws`。`/api/browser/status` 只返回 204（已验证）或 401；`/healthz` 不含业务信息，不要求凭证。只有已验证的浏览器才能操作面板，任务写入还需面板处于解锁状态。
   `X-Panel-Write: 1` 自定义头迫使跨站写入先走 CORS 预检，而本服务永不
   应答预检，跨站表单/fetch 因此写不进来；解锁路径额外由 PIN + 连败指数退避把守，
   presence 路径由长随机设备钥把守（它刻意**不受锁定态 403 拦截**——它正是解锁通道）；

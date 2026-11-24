@@ -49,7 +49,10 @@ export function pruneLeases(leases: Record<string, number>, now: number): Record
   return out;
 }
 
-export type UnlockResult = { ok: true } | { ok: false; configured: boolean };
+export type UnlockResult =
+  | { ok: true }
+  | { ok: false; configured: boolean }
+  | { ok: false; busy: true };
 
 export type PresenceResult = { ok: true } | { ok: false; reason: "wrong" | "unconfigured" };
 
@@ -81,8 +84,12 @@ export interface LockModule extends LockView {
   pinConfigured(): boolean;
   /** Explicit user lock: clear every lease and fence off automatic unlocks. */
   lockAll(onGoodbye?: Goodbye): Promise<void>;
-  /** Throttled PIN verification; issues the standard lease on success. */
+  /** Shared PIN admission; checks the secret without changing any lease. */
+  verifyPin(pin: string): Promise<UnlockResult>;
+  /** Only the explicit global unlock issues a kiosk lease. */
   unlockWithPin(pin: string): Promise<UnlockResult>;
+  /** Side-effect-free device authentication; never counts as a presence report. */
+  verifyControllerKey(key: string): Promise<boolean>;
   /** Authenticated HTTP reports and trusted local observations share one reducer. */
   setPresence(key: string, report: RemoteReport, onGoodbye?: Goodbye): Promise<PresenceResult>;
   observePresence(observation: PresenceObservation, onGoodbye?: Goodbye): Promise<void>;
@@ -152,6 +159,7 @@ export async function createLock(opts: LockOptions): Promise<LockModule> {
 
   let leases: Record<string, number> = {};
   let pinCache: string | null = null;
+  let pinBusy = false;
   let failures = 0;
   let lastAttempt = 0;
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -302,22 +310,31 @@ export async function createLock(opts: LockOptions): Promise<LockModule> {
     return clearLeases(wasUnlocked ? onGoodbye : undefined);
   }
 
-  async function unlockWithPin(pin: string): Promise<UnlockResult> {
-    // Fresh read per attempt: a late agenix provisioning unlocks without a
-    // restart, and the cache behind sync pinConfigured() stays truthful.
-    pinCache = await readPin();
-    // A quiet stretch forgives old failures — the ladder punishes bursts.
-    if (failures > 0 && now() - lastAttempt > backoffReset) failures = 0;
-    lastAttempt = now();
-    const configured = pinCache !== null;
-    const ok = configured && pin === pinCache;
-    if (!ok) {
-      failures += 1;
-      const delay = backoffDelayMs(failures, backoffBase);
-      if (delay > 0) await new Promise((r) => setTimeout(r, delay));
-      return { ok: false, configured };
+  async function verifyPin(pin: string): Promise<UnlockResult> {
+    // Reserve before the secret read and hold through the failure delay. Busy
+    // callers cannot guess in parallel, queue guesses, or extend the ladder.
+    if (pinBusy) return { ok: false, busy: true };
+    pinBusy = true;
+    try {
+      pinCache = await readPin();
+      if (failures > 0 && now() - lastAttempt > backoffReset) failures = 0;
+      lastAttempt = now();
+      if (!pinCache) return { ok: false, configured: false };
+      if (pin !== pinCache) {
+        const delay = backoffDelayMs(++failures, backoffBase);
+        if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+        return { ok: false, configured: true };
+      }
+      failures = 0;
+      return { ok: true };
+    } finally {
+      pinBusy = false;
     }
-    failures = 0;
+  }
+
+  async function unlockWithPin(pin: string): Promise<UnlockResult> {
+    const result = await verifyPin(pin);
+    if (!result.ok) return result;
     manualHold = null;
     await issueAndNotify(KIOSK_DEVICE, leaseMs);
     return { ok: true };
@@ -371,15 +388,20 @@ export async function createLock(opts: LockOptions): Promise<LockModule> {
     await applyPresence(observation, true, onGoodbye);
   }
 
+  async function checkControllerKey(key: string): Promise<PresenceResult> {
+    // Re-read per call so rotation takes effect without restarting either end.
+    const expected = await readControllerKey();
+    if (!expected) return { ok: false, reason: "unconfigured" };
+    return key === expected ? { ok: true } : { ok: false, reason: "wrong" };
+  }
+
   async function setPresence(
     key: string,
     report: RemoteReport,
     onGoodbye?: Goodbye,
   ): Promise<PresenceResult> {
-    // Re-read per call so rotation takes effect without restarting either end.
-    const expected = await readControllerKey();
-    if (expected === null) return { ok: false, reason: "unconfigured" };
-    if (key !== expected) return { ok: false, reason: "wrong" };
+    const check = await checkControllerKey(key);
+    if (!check.ok) return check;
     if (typeof report === "boolean") {
       // A legacy positive report might just be a renewal; it cannot prove
       // a new physical screen cycle after a manual lock.
@@ -412,9 +434,11 @@ export async function createLock(opts: LockOptions): Promise<LockModule> {
 
   return {
     isLocked,
-    pinConfigured: () => pinCache !== null,
+    pinConfigured: () => !!pinCache,
     lockAll,
+    verifyPin,
     unlockWithPin,
+    verifyControllerKey: async (key) => (await checkControllerKey(key)).ok,
     setPresence,
     observePresence,
     presenceGeneration: () => generation,

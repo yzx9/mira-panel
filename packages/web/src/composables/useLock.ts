@@ -1,6 +1,6 @@
-// Lock = a server-side lease (packages/server/src/lock.ts). The client holds
-// NO state of its own — no cookie, no token, nothing to clear or steal: it
-// asks the server, the server decides. lock() remembers the current tab for
+// Lock = a server-side lease (packages/server/src/lock.ts). The admission
+// cookie identifies a trusted browser but never grants an unlocked lease.
+// lock() remembers the current tab for
 // the return trip; unlock(pin) is verified server-side (a 4-digit PIN with a
 // failure ladder — see shared constants) and only flips the reactive flag on
 // a 200. Transitions may also arrive over the WS socket (remote lock, lease

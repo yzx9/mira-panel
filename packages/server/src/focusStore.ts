@@ -1,7 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { readFile } from "node:fs/promises";
+import { stateFile, writePrivateJson } from "./stateFile.ts";
 import type { FocusState } from "@mira-panel/shared";
 import { validTaskId } from "./data/superProductivity.ts";
 
@@ -12,8 +10,8 @@ export type FocusReview = Omit<NonNullable<FocusState["review"]>, "canCredit"> &
 };
 export type FocusSnapshot = Omit<FocusState, "review"> & { reviews?: FocusReview[] };
 
-export function defaultFocusFile(xdg = process.env.XDG_STATE_HOME, home = homedir()) {
-  return join(xdg && isAbsolute(xdg) ? xdg : join(home, ".local/state"), "mira-panel/focus.json");
+export function defaultFocusFile(xdg?: string, home?: string) {
+  return stateFile("focus.json", xdg, home);
 }
 
 function decodeCredit(raw: unknown): ReviewCredit | undefined {
@@ -98,15 +96,6 @@ export async function openFocusStore(file = defaultFocusFile()) {
   }
   return {
     initial,
-    async save(state: FocusSnapshot) {
-      await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-      const temp = `${file}.${randomUUID()}.tmp`;
-      try {
-        await writeFile(temp, JSON.stringify(state), { mode: 0o600, flag: "wx" });
-        await rename(temp, file);
-      } finally {
-        await rm(temp, { force: true });
-      }
-    },
+    save: (state: FocusSnapshot) => writePrivateJson(file, state),
   };
 }

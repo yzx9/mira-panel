@@ -4,14 +4,15 @@
 // on a temp file with an injected PIN and a tiny backoff ladder.
 
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { createApp } from "./app.ts";
+import { openBrowserTrust, trustCookie } from "./browserTrust.ts";
 import type { AnySourceState, Hub } from "./hub.ts";
-import { createLock, type LockModule } from "./lock.ts";
+import { createLock } from "./lock.ts";
 
 const NEVER: AnySourceState = {
   ok: false,
@@ -35,12 +36,7 @@ async function testApp(
   pins: string[] | null,
   controllerKey: string | null = null,
   now?: () => number,
-): Promise<{
-  app: ReturnType<typeof createApp>;
-  lock: LockModule;
-  focusEvents: string[];
-  rendered: () => { tab: string; locked: boolean; pinConfigured: boolean } | null;
-}> {
+) {
   const dir = await mkdtemp(join(tmpdir(), "mira-app-"));
   const lock = await createLock({
     file: join(dir, "leases.json"),
@@ -50,6 +46,9 @@ async function testApp(
     readPin: async () => (pins ? (pins[0] ?? null) : null),
     readControllerKey: async () => controllerKey,
   });
+  const trustFile = join(dir, "browser-trust.json");
+  const trust = await openBrowserTrust(trustFile, now);
+  const fixtureCookie = trustCookie(await trust.issue(), false).split(";", 1)[0]!;
   // Echo stub: the page handler's arguments are the assertion surface.
   let rendered: { tab: string; locked: boolean; pinConfigured: boolean } | null = null;
   const focusEvents: string[] = [];
@@ -86,6 +85,7 @@ async function testApp(
       },
     },
     lock,
+    trust,
     renderPage: async (tab, _state, locked, pinConfigured) => {
       rendered = { tab, locked, pinConfigured };
       return "<html>x</html>";
@@ -93,20 +93,141 @@ async function testApp(
     staticRoots: [],
     clientInfo: () => null,
   });
-  return { app, lock, focusEvents, rendered: () => rendered };
+  const trusted = {
+    request(path: string, init?: RequestInit) {
+      const headers = new Headers(init?.headers);
+      headers.set("Cookie", fixtureCookie);
+      return app.request(path, { ...init, headers });
+    },
+  };
+  return { app, trusted, trustFile, lock, focusEvents, rendered: () => rendered };
 }
 
 const WRITE = { "X-Panel-Write": "1", "Content-Type": "application/json" };
 
+test("an unseen browser gets only the standalone gate, even while presence has unlocked the panel", async () => {
+  const { app, lock, rendered, focusEvents } = await testApp(["1234"], "device");
+  assert.equal((await app.request("/healthz")).status, 200);
+  await app.request("/api/presence", {
+    method: "POST",
+    headers: WRITE,
+    body: '{"key":"device","present":true}',
+  });
+  assert.equal(lock.isLocked(), false);
+  for (const path of ["/", "/index.html", "/clock", "/glm", "/today", "/vikunja"]) {
+    const res = await app.request(path);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("Cache-Control"), "no-store");
+    const html = await res.text();
+    assert.match(html, /验证浏览器/);
+    assert.match(html, /type="password"/);
+    assert.doesNotMatch(html, /<script[^>]*\bsrc=|<link\b|__PANEL|<html>x/);
+  }
+  assert.equal(rendered(), null);
+  for (const path of ["/api/raw", "/api/browser/status", "/api/future", "/assets/private.js"]) {
+    const response = await app.request(path, { headers: { Cookie: "mira_browser=forged" } });
+    assert.equal(response.status, 401);
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+  }
+  for (const path of ["/api/lock", "/api/unlock", "/api/today/tasks/x/done"]) {
+    assert.equal(
+      (await app.request(path, { method: "POST", headers: WRITE, body: '{"pin":"1234"}' })).status,
+      401,
+    );
+  }
+  assert.deepEqual(focusEvents, ["return"]);
+});
+
+test("enrollment proves the PIN and admits only the requesting browser, never unlocking the panel", async () => {
+  const { app, lock, focusEvents, rendered } = await testApp(["1234"]);
+  const route = "https://panel.example/api/browser/enroll";
+  const enroll = (body: string, headers: Record<string, string> = WRITE) =>
+    app.request(route, { method: "POST", headers, body });
+  for (const [response, expected] of [
+    [await enroll('{"pin":"1234"}', {}), 400],
+    [await enroll("invalid"), 400],
+    [await enroll('{"pin":"0000"}'), 403],
+  ] as const) {
+    assert.equal(response.status, expected);
+    assert.equal(response.headers.has("Set-Cookie"), false);
+  }
+  const success = await enroll('{"pin":"1234"}');
+  assert.equal(success.status, 204);
+  const setCookie = success.headers.get("Set-Cookie")!;
+  assert.match(setCookie, /; Secure(?:;|$)/);
+  const headers = { Cookie: setCookie.split(";", 1)[0]! };
+  assert.equal((await app.request("/api/browser/status", { headers })).status, 204);
+  assert.equal((await app.request("/api/browser/status")).status, 401);
+  assert.equal(lock.isLocked(), true);
+  assert.deepEqual(focusEvents, []);
+  assert.equal((await app.request("/glm", { headers })).headers.get("Location"), "/");
+  assert.equal(await (await app.request("/", { headers })).text(), "<html>x</html>");
+  assert.deepEqual(rendered(), { tab: "clock", locked: true, pinConfigured: true });
+});
+
+test("an in-flight check rejects both PIN routes without a cookie or global unlock", async (t) => {
+  const { app, trusted, lock } = await testApp(["1234"]);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const failed = lock.verifyPin("0000");
+  const init = { method: "POST", headers: WRITE, body: '{"pin":"1234"}' };
+  for (const res of [
+    await app.request("/api/browser/enroll", init),
+    await trusted.request("/api/unlock", init),
+  ]) {
+    assert.equal(res.status, 429);
+    assert.equal(res.headers.has("Set-Cookie"), false);
+  }
+  assert.equal(lock.isLocked(), true);
+  t.mock.timers.tick(1);
+  assert.deepEqual(await failed, { ok: false, configured: true });
+});
+
+test("on HTTP, only explicit deployment configuration sets Secure", async (t) => {
+  const { app } = await testApp(["1234"]);
+  const original = process.env.PANEL_SECURE_COOKIE;
+  t.after(() => {
+    if (original === undefined) delete process.env.PANEL_SECURE_COOKIE;
+    else process.env.PANEL_SECURE_COOKIE = original;
+  });
+  for (const setting of ["0", "1"]) {
+    process.env.PANEL_SECURE_COOKIE = setting;
+    const res = await app.request("/api/browser/enroll", {
+      method: "POST",
+      headers: { ...WRITE, "X-Forwarded-Proto": "https" },
+      body: '{"pin":"1234"}',
+    });
+    assert.equal(res.status, 204);
+    assert.equal(res.headers.get("Set-Cookie")!.includes("; Secure"), setting === "1");
+  }
+});
+
+test("enrollment fails closed when the PIN is unconfigured or trust cannot persist", async () => {
+  for (const pins of [null, ["1234"]]) {
+    const { app, trustFile, lock } = await testApp(pins);
+    if (pins) {
+      await rm(trustFile);
+      await mkdir(trustFile); // Atomic rename cannot replace a directory.
+    }
+    const res = await app.request("https://panel.example/api/browser/enroll", {
+      method: "POST",
+      headers: WRITE,
+      body: '{"pin":"1234"}',
+    });
+    assert.equal(res.status, 503);
+    assert.equal(res.headers.has("Set-Cookie"), false);
+    assert.equal(lock.isLocked(), true);
+  }
+});
+
 test("raw diagnostics omit all task caches and workday aggregates", async () => {
-  const { app } = await testApp(null);
+  const { trusted: app } = await testApp(null);
   const res = await app.request("/api/raw");
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { sources: { tavily: NEVER }, client: null });
 });
 
 test("lock/unlock routes enforce the write header and the PIN", async () => {
-  const { app } = await testApp(["1234"]);
+  const { trusted: app } = await testApp(["1234"]);
 
   // Header first: without it neither route does anything.
   assert.equal((await app.request("/api/lock", { method: "POST" })).status, 400);
@@ -153,7 +274,7 @@ test("lock/unlock routes enforce the write header and the PIN", async () => {
 });
 
 test("Today aliases the old page and permits only guarded task commands", async () => {
-  const { app, rendered } = await testApp(["1234"]);
+  const { trusted: app, rendered } = await testApp(["1234"]);
   assert.equal((await app.request("/vikunja")).headers.get("Location"), "/");
   for (const path of ["/api/today/tasks/test-1/start", "/api/today/pause"]) {
     assert.equal((await app.request(path, { method: "POST", headers: WRITE })).status, 403);
@@ -192,7 +313,7 @@ test("Today aliases the old page and permits only guarded task commands", async 
 });
 
 test("undo is a guarded, scoped write and the receipt is returned only with done", async () => {
-  const { app, focusEvents } = await testApp(["1234"]);
+  const { trusted: app, focusEvents } = await testApp(["1234"]);
   const post = (url: string, body?: unknown, headers: Record<string, string> = WRITE) =>
     app.request(url, { method: "POST", headers, body: JSON.stringify(body) });
   const path = "/api/today/tasks/undoable/undo-done";
@@ -224,7 +345,7 @@ test("undo is a guarded, scoped write and the receipt is returned only with done
 });
 
 test("schedule writes require an unlock, a valid expected occurrence, and the write header", async () => {
-  const { app, focusEvents } = await testApp(["1234"]);
+  const { trusted: app, focusEvents } = await testApp(["1234"]);
   const scheduledAt = 1_800_000_000_000;
   const path = "/api/today/tasks/task-1/snooze";
   const request = (url: string, value?: unknown, headers = WRITE) =>
@@ -258,7 +379,7 @@ test("schedule writes require an unlock, a valid expected occurrence, and the wr
 
 test("only an explicit lock or verified Mac goodbye can request a stop", async () => {
   let now = 1;
-  const { app, lock, focusEvents } = await testApp(["1234"], "device", () => now);
+  const { trusted: app, lock, focusEvents } = await testApp(["1234"], "device", () => now);
   const post = (path: string, body?: object) =>
     app.request(path, { method: "POST", headers: WRITE, body: body && JSON.stringify(body) });
   await post("/api/unlock", { pin: "1234" });
@@ -277,7 +398,7 @@ test("only an explicit lock or verified Mac goodbye can request a stop", async (
 });
 
 test("manual lock fences old remote reports and releases only for a current screen cycle", async () => {
-  const { app, lock, focusEvents } = await testApp(["1234"], "device");
+  const { trusted: app, lock, focusEvents } = await testApp(["1234"], "device");
   const post = (body: object, headers: Record<string, string> = WRITE) =>
     app.request("/api/presence", {
       method: "POST",
@@ -330,7 +451,7 @@ test("manual lock fences old remote reports and releases only for a current scre
 });
 
 test("review acknowledgement is a guarded write with an interval timestamp", async () => {
-  const { app, focusEvents } = await testApp(["1234"]);
+  const { trusted: app, focusEvents } = await testApp(["1234"]);
   const review = (body: string, headers = WRITE) =>
     app.request("/api/today/review", { method: "POST", headers, body });
   assert.equal((await review('{"startedAt":123}')).status, 403);
@@ -352,7 +473,7 @@ test("review acknowledgement is a guarded write with an interval timestamp", asy
 });
 
 test("an unconfigured PIN makes unlock answer 503", async () => {
-  const { app } = await testApp(null);
+  const { trusted: app } = await testApp(null);
   assert.equal(
     (await app.request("/api/unlock", { method: "POST", headers: WRITE, body: '{"pin":"1234"}' }))
       .status,
@@ -361,7 +482,7 @@ test("an unconfigured PIN makes unlock answer 503", async () => {
 });
 
 test("the page handler passes lock state and pinConfigured to SSR", async () => {
-  const { app, rendered } = await testApp(["1234"]);
+  const { trusted: app, rendered } = await testApp(["1234"]);
   await app.request("/api/lock", { method: "POST", headers: WRITE });
 
   assert.equal((await app.request("/clock")).status, 200);
@@ -377,7 +498,7 @@ test("the page handler passes lock state and pinConfigured to SSR", async () => 
 });
 
 test("the presence route maps key outcomes to 400/403/503/200 and unlocks", async () => {
-  const { app } = await testApp(["1234"], "sekret");
+  const { trusted: app } = await testApp(["1234"], "sekret");
   const post = (body: string, withHeader = true) =>
     app.request("/api/presence", {
       method: "POST",
@@ -393,7 +514,7 @@ test("the presence route maps key outcomes to 400/403/503/200 and unlocks", asyn
   const unconfigured = await testApp(["1234"], null);
   assert.equal(
     (
-      await unconfigured.app.request("/api/presence", {
+      await unconfigured.trusted.request("/api/presence", {
         method: "POST",
         headers: WRITE,
         body: '{"key":"k","present":true}',

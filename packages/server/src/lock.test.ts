@@ -132,9 +132,9 @@ test("lease expiry re-locks and notifies; lockAll does the same on demand", asyn
   const events: boolean[] = [];
   lock.onChange((v) => events.push(v));
   assert.deepEqual(await lock.unlockWithPin("1234"), { ok: true });
-  // Generous budget: node --test runs files in parallel, so a 40ms lease
-  // timer can land late on a loaded machine.
-  await waitFor(() => lock.isLocked(), 3000, "lease expiry");
+  // The timestamp can expire before the event-loop callback broadcasts it.
+  await waitFor(() => events.includes(true), 3000, "lease expiry broadcast");
+  assert.equal(lock.isLocked(), true);
   assert.deepEqual(events, [false, true]);
 
   events.length = 0;
@@ -179,6 +179,51 @@ test("the backoff ladder makes bursts pay, success resets it", async () => {
   await lock.unlockWithPin("0");
   const cheap = Date.now() - fresh;
   assert.ok(cheap < 30, `first failure after success should be cheap, took ${cheap}ms`);
+});
+
+test("enrollment and unlock share one PIN slot through secret lookup and the full backoff", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let reads = 0;
+  let release!: (pin: string) => void;
+  const pending = new Promise<string>((resolve) => {
+    release = resolve;
+  });
+  const lock = await createLock({
+    file: await tmpFile(),
+    readPin: () => (++reads === 2 ? pending : Promise.resolve("1234")),
+    backoffBaseMs: 10,
+  });
+  const first = lock.verifyPin("wrong");
+  const busy = { ok: false, busy: true };
+  assert.deepEqual(await lock.unlockWithPin("1234"), busy);
+  release("1234");
+  await Promise.resolve();
+  t.mock.timers.tick(9);
+  assert.deepEqual(await lock.unlockWithPin("1234"), busy);
+  assert.equal(reads, 2); // Warm-up + the one admitted lookup.
+  t.mock.timers.tick(1);
+  assert.deepEqual(await first, { ok: false, configured: true });
+  const second = lock.unlockWithPin("wrong");
+  await Promise.resolve();
+  t.mock.timers.tick(19);
+  assert.deepEqual(await lock.verifyPin("1234"), busy);
+  t.mock.timers.tick(1); // Only the admitted failures count: 10, then 20.
+  assert.deepEqual(await second, { ok: false, configured: true });
+  assert.deepEqual(await lock.verifyPin("1234"), { ok: true });
+  assert.equal(lock.isLocked(), true);
+});
+
+test("side-effect-free credential checks leave a manual lock and presence generation intact", async () => {
+  const { lock } = await testLock(["1234"], 60_000, { key: "device" });
+  await lock.lockAll();
+  const generation = lock.presenceGeneration();
+  assert.equal(await lock.verifyControllerKey("wrong"), false);
+  assert.equal(await lock.verifyControllerKey("device"), true);
+  assert.deepEqual(await lock.verifyPin("1234"), { ok: true });
+  assert.equal(lock.presenceGeneration(), generation);
+  assert.equal(lock.isLocked(), true);
+  await lock.setPresence("device", true);
+  assert.equal(lock.isLocked(), true);
 });
 
 test("a late PIN provisioning unlocks without a restart", async () => {

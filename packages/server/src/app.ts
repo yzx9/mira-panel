@@ -9,10 +9,13 @@ import type { Context } from "hono";
 
 import type { PanelState, TabId } from "@mira-panel/shared";
 
+import { browserGate } from "./browserGate.ts";
+import { trustCookie, type BrowserTrust } from "./browserTrust.ts";
 import { validScheduledAt, validTaskId } from "./data/superProductivity.ts";
 import { IDLE_FOCUS, type FocusController, type TaskAction } from "./focus.ts";
 import type { Hub } from "./hub.ts";
 import type { LockModule } from "./lock.ts";
+import { panelSecret } from "./secrets.ts";
 import { serveStatic, type StaticResult } from "./staticFiles.ts";
 import { stateFor } from "./state.ts";
 import type { ClientViewport } from "./viewport.ts";
@@ -31,6 +34,7 @@ export interface AppDeps {
   /** Server-authoritative lock: the single seam pages, the write route and
    *  the hub cadence all read. */
   lock: LockModule;
+  trust: BrowserTrust;
   /** Undefined when the web bundle is missing -> pages answer 503. */
   renderPage?: RenderPage;
   /** Searched in order for the static fallback. */
@@ -68,6 +72,88 @@ export function createApp(deps: AppDeps): Hono {
     c.header("Cache-Control", "no-store");
     c.header("X-Content-Type-Options", "nosniff");
   });
+
+  // Public endpoints must finish before the default-deny admission middleware.
+  app.get("/healthz", (c) => c.text("ok\n"));
+  const pinWrite = (kind: "enroll" | "unlock") => async (c: Context) => {
+    if (c.req.header("X-Panel-Write") !== "1") return c.text("Missing X-Panel-Write header", 400);
+    const body = await c.req.json().catch(() => null);
+    if (typeof body?.pin !== "string") return c.text("Bad pin", 400);
+    const result =
+      kind === "unlock"
+        ? await deps.lock.unlockWithPin(body.pin)
+        : await deps.lock.verifyPin(body.pin);
+    if (!result.ok) {
+      if ("busy" in result) return c.text("PIN check busy", 429);
+      return c.text(
+        result.configured ? "Wrong PIN" : "PIN not configured",
+        result.configured ? 403 : 503,
+      );
+    }
+    if (kind === "unlock") return c.json({ ok: true });
+    const secure =
+      new URL(c.req.url).protocol === "https:" ||
+      (await panelSecret("PANEL_SECURE_COOKIE")) === "1";
+    try {
+      const token = await deps.trust.issue();
+      return c.body(null, 204, { "Set-Cookie": trustCookie(token, secure) });
+    } catch {
+      return c.text("Browser enrollment unavailable", 503);
+    }
+  };
+  app.post("/api/browser/enroll", pinWrite("enroll"));
+
+  // Mac presence: renew (present:true) or say goodbye (present:false — the
+  // Mac's screen locked). Deliberately NOT gated by the locked-403: this IS
+  // an unlock channel; the long random device key is the whole gate.
+  app.post("/api/presence", async (c) => {
+    if (c.req.header("X-Panel-Write") !== "1") return c.text("Missing X-Panel-Write header", 400);
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body.key !== "string") return c.text("Bad body", 400);
+    let report: Parameters<LockModule["setPresence"]>[1];
+    if (
+      body.kind === "handshake" &&
+      body.present === undefined &&
+      body.generation === undefined &&
+      (body.reset === undefined || typeof body.reset === "boolean")
+    ) {
+      report = body.reset ? "reset" : "handshake";
+    } else if (typeof body.present !== "boolean") {
+      return c.text("Bad body", 400);
+    } else if (body.kind === undefined && body.generation === undefined) {
+      report = body.present;
+    } else if (
+      (body.kind === "snapshot" || body.kind === "edge") &&
+      (body.generation === undefined || typeof body.generation === "string")
+    ) {
+      report = { present: body.present, kind: body.kind, generation: body.generation };
+    } else {
+      return c.text("Bad body", 400);
+    }
+    const result = await deps.lock.setPresence(body.key, report, () => deps.focus.leave());
+    if (result.ok) return c.json({ ok: true, generation: deps.lock.presenceGeneration() });
+    return c.text(
+      result.reason === "wrong" ? "Wrong device key" : "Device key not configured",
+      result.reason === "wrong" ? 403 : 503,
+    );
+  });
+
+  const pageTabs = new Map<string, TabId>([
+    ["/", "clock"],
+    ["/clock", "clock"],
+    ["/index.html", "clock"],
+    ["/glm", "glm"],
+    ["/today", "today"],
+  ]);
+  app.use("*", async (c, next) => {
+    if (deps.trust.deadline(c.req.header("Cookie")) === null) {
+      const page = pageTabs.has(c.req.path) || c.req.path === "/vikunja";
+      if (page && (c.req.method === "GET" || c.req.method === "HEAD")) return c.html(browserGate);
+      return c.text("Browser enrollment required", 401);
+    }
+    await next();
+  });
+  app.get("/api/browser/status", (c) => c.body(null, 204));
 
   // Register explicit write routes before the default method guard.
   // The header forces a CORS preflight for cross-site writers; none is allowed.
@@ -133,68 +219,14 @@ export function createApp(deps: AppDeps): Hono {
   app.post("/api/today/pause", taskWrite("pause"));
   app.post("/api/today/review", taskWrite("review"));
 
-  // Lock transitions, same registration position and CSRF story as the write
-  // route above. lockAll is idempotent; unlockWithPin owns the failure
-  // ladder, so bursts are throttled here rather than at the route.
+  // Browser trust admits the request; these routes change the global lock.
   app.post("/api/lock", async (c) => {
     if (c.req.header("X-Panel-Write") !== "1") return c.text("Missing X-Panel-Write header", 400);
     await deps.lock.lockAll(() => deps.focus.leave());
     return c.json({ ok: true });
   });
 
-  app.post("/api/unlock", async (c) => {
-    if (c.req.header("X-Panel-Write") !== "1") return c.text("Missing X-Panel-Write header", 400);
-    let pin: unknown;
-    try {
-      pin = (await c.req.json()).pin;
-    } catch {
-      return c.text("Bad JSON body", 400);
-    }
-    if (typeof pin !== "string") return c.text("Bad pin", 400);
-    const result = await deps.lock.unlockWithPin(pin);
-    if (result.ok) return c.json({ ok: true });
-    // 503 = no PIN configured (locking was refused client-side; this is the
-    // belt to that braces) — 403 = wrong PIN, already ladder-delayed.
-    return c.text(
-      result.configured ? "Wrong PIN" : "PIN not configured",
-      result.configured ? 403 : 503,
-    );
-  });
-
-  // Mac presence: renew (present:true) or say goodbye (present:false — the
-  // Mac's screen locked). Deliberately NOT gated by the locked-403: this IS
-  // an unlock channel; the long random device key is the whole gate.
-  app.post("/api/presence", async (c) => {
-    if (c.req.header("X-Panel-Write") !== "1") return c.text("Missing X-Panel-Write header", 400);
-    const body = await c.req.json().catch(() => null);
-    if (!body || typeof body.key !== "string") return c.text("Bad body", 400);
-    let report: Parameters<LockModule["setPresence"]>[1];
-    if (
-      body.kind === "handshake" &&
-      body.present === undefined &&
-      body.generation === undefined &&
-      (body.reset === undefined || typeof body.reset === "boolean")
-    ) {
-      report = body.reset ? "reset" : "handshake";
-    } else if (typeof body.present !== "boolean") {
-      return c.text("Bad body", 400);
-    } else if (body.kind === undefined && body.generation === undefined) {
-      report = body.present;
-    } else if (
-      (body.kind === "snapshot" || body.kind === "edge") &&
-      (body.generation === undefined || typeof body.generation === "string")
-    ) {
-      report = { present: body.present, kind: body.kind, generation: body.generation };
-    } else {
-      return c.text("Bad body", 400);
-    }
-    const result = await deps.lock.setPresence(body.key, report, () => deps.focus.leave());
-    if (result.ok) return c.json({ ok: true, generation: deps.lock.presenceGeneration() });
-    return c.text(
-      result.reason === "wrong" ? "Wrong device key" : "Device key not configured",
-      result.reason === "wrong" ? 403 : 503,
-    );
-  });
+  app.post("/api/unlock", pinWrite("unlock"));
 
   // Old server answered GET/HEAD only — except the POST routes above.
   app.use("*", async (c, next) => {
@@ -203,8 +235,6 @@ export function createApp(deps: AppDeps): Hono {
     }
     await next();
   });
-
-  app.get("/healthz", (c) => c.text("ok\n"));
 
   // Direct requests (including no-JS links) get a full tab-specific bootstrap.
   // After hydration Vue Router navigates without another document request.
@@ -224,12 +254,7 @@ export function createApp(deps: AppDeps): Hono {
     if (!nowLocked && deps.lock.isLocked()) return c.redirect("/");
     return c.html(html);
   };
-  const clockPage = page("clock");
-  app.get("/", clockPage);
-  app.get("/clock", clockPage);
-  app.get("/index.html", clockPage);
-  app.get("/glm", page("glm"));
-  app.get("/today", page("today"));
+  for (const [path, tab] of pageTabs) app.get(path, page(tab));
   app.get("/vikunja", (c) => c.redirect(deps.lock.isLocked() ? "/" : "/today"));
 
   // Debug view: every source's cached state + the client viewport. The old

@@ -43,6 +43,7 @@ export function usePanelState(
   let lastMessageAt = 0;
   let disposed = false;
   let reloading = false;
+  let checkingTrust = false;
 
   function invalidate(): void {
     receivedHello = false;
@@ -160,12 +161,42 @@ export function usePanelState(
     }
   }
 
+  function reloadForAdmission(): void {
+    reloading = true;
+    hidden.value = true;
+    invalidate();
+    purge();
+    location.reload(); // let the HTTP admission gate own the destination
+  }
+
+  async function reconnect(): Promise<void> {
+    if (disposed || reloading || socket || checkingTrust) return;
+    checkingTrust = true;
+    try {
+      // A browser conceals failed WS upgrade statuses (1006). Only a positive
+      // denial should navigate the offline clock away from its mounted page.
+      const status = await fetch("/api/browser/status", {
+        cache: "no-store",
+        redirect: "error",
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (disposed || reloading) return;
+      if (status.status === 401) return reloadForAdmission();
+      if (status.status === 204) return connect();
+    } catch {
+      // Unreachable or restarted server: preserve the clock and retry.
+    } finally {
+      checkingTrust = false;
+    }
+    scheduleReconnect();
+  }
+
   function scheduleReconnect(): void {
     if (disposed || reloading || retryTimer) return;
     const delay = Math.min(RECONNECT_MIN_MS * 2 ** attempts++, RECONNECT_MAX_MS);
     retryTimer = setTimeout(() => {
       retryTimer = undefined;
-      connect();
+      void reconnect();
     }, delay);
   }
 
@@ -186,11 +217,12 @@ export function usePanelState(
     ws.onmessage = (event) => {
       if (live()) onMessage(event);
     };
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       if (!live()) return;
       socket = undefined;
       connected.value = false;
       lockConfirmed.value = false;
+      if (event.code === 4401) return reloadForAdmission();
       invalidate();
       connectionNotice.value = "⚠ 连接断开";
       scheduleReconnect();
@@ -220,7 +252,7 @@ export function usePanelState(
   const onOnline = (): void => {
     clearTimeout(retryTimer);
     retryTimer = undefined;
-    connect();
+    void reconnect();
   };
   onMounted(() => {
     connect();

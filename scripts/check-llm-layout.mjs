@@ -3,11 +3,13 @@
 // No application server, provider login or upstream requests are involved.
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
-import { readFile, mkdir } from "node:fs/promises";
+import { readFile, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { resolve, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { TODAY_PAGE_ROWS } from "@mira-panel/shared";
 import { createApp } from "../packages/server/src/app.ts";
+import { openBrowserTrust, trustCookie } from "../packages/server/src/browserTrust.ts";
 import { assemble, tabTitle } from "../packages/server/src/template.ts";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
@@ -155,6 +157,8 @@ async function openFixture(
     const url = new URL(route.request().url());
     if (url.pathname.startsWith("/assets/")) {
       await route.fulfill({ path: join(client, url.pathname) });
+    } else if (url.pathname === "/api/browser/status") {
+      await route.fulfill({ status: 204 }); // Already-admitted layout fixture.
     } else if (url.pathname.startsWith("/api/")) {
       await route.fulfill({ status: 501, body: "No fixture for this API route" });
     } else {
@@ -362,10 +366,55 @@ async function assertPager(controls, previousDisabled, nextDisabled) {
 async function screenshot(page, name) {
   if (artifacts) await page.screenshot({ path: join(artifacts, `${name}.png`) });
 }
+// Drive the actual gate, Set-Cookie, document reload and hydrated panel under
+// one browser cookie jar. Intercept every request; never bind a live listener.
+async function checkBrowserEnrollment(app) {
+  const context = await browser.newContext({ viewport: { width: 2200, height: 1650 } });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (msg) => {
+    if (msg.type() === "error" || /hydration|mismatch/i.test(msg.text())) errors.push(msg.text());
+  });
+  const events = new EventEmitter();
+  await page.routeWebSocket("**/ws", (ws) =>
+    ws.onMessage((raw) => {
+      if (JSON.parse(String(raw)).type === "subscribe") events.emit("subscribe");
+    }),
+  );
+  await page.route("**/*", async (route) => {
+    const request = route.request();
+    const response = await app.request(request.url(), {
+      method: request.method(),
+      headers: await request.allHeaders(),
+      body: request.postData(),
+    });
+    await route.fulfill({
+      status: response.status,
+      headers: Object.fromEntries(response.headers),
+      body: Buffer.from(await response.arrayBuffer()),
+    });
+  });
+  await page.goto("https://mira-panel.invalid/today");
+  assert.ok(await page.getByRole("heading", { name: "验证浏览器" }).isVisible());
+  assert.equal(await page.locator(".rail, .today-list, #app").count(), 0);
+  await screenshot(page, "browser-enrollment");
+  for (const digit of ["1", "2", "3", "4"])
+    await page.getByRole("button", { name: digit, exact: true }).click();
+  await Promise.all([
+    once(events, "subscribe", { signal: AbortSignal.timeout(10_000) }),
+    page.getByRole("button", { name: "验证", exact: true }).click(),
+  ]);
+  await page.locator(".today-list").getByText("并发样本甲").waitFor();
+  assert.deepEqual(errors, []);
+  await context.close();
+}
+
 // Use Hono's real route table and production renderer, but no listeners,
 // lease files or upstreams. Render all requests before inspecting any HTML:
 // a module-global memory history or data cache would cross-contaminate them.
-async function checkSsrRoutes(tasks) {
+async function checkSsrRoutes(tasks, trust) {
+  const headers = { Cookie: trustCookie(await trust.issue(), false).split(";", 1)[0] };
   function appFor(marker, locked) {
     return createApp({
       build: tasks.build,
@@ -383,7 +432,13 @@ async function checkSsrRoutes(tasks) {
         }),
         peek: () => null,
       },
-      lock: { isLocked: () => locked, onUnlock() {}, pinConfigured: () => true },
+      trust,
+      lock: {
+        isLocked: () => locked,
+        onUnlock() {},
+        pinConfigured: () => true,
+        verifyPin: async (pin) => (pin === "1234" ? { ok: true } : { ok: false, configured: true }),
+      },
       focus: { returned() {} },
       renderPage: async (tab, state, locked, pinConfigured) =>
         assemble(shell, {
@@ -391,19 +446,20 @@ async function checkSsrRoutes(tasks) {
           appHtml: await render(tab, state, locked, pinConfigured),
           bootstrap: { tab, state, locked, pinConfigured },
         }),
-      staticRoots: [],
+      staticRoots: [client],
       clientInfo: () => null,
     });
   }
   const a = appFor("并发样本甲", false);
   const b = appFor("并发样本乙", false);
   const locked = appFor("锁定样本", true);
+  await checkBrowserEnrollment(a);
   for (const [app, path, target] of [
     [a, "/vikunja", "/today"],
     [locked, "/vikunja", "/"],
     [locked, "/today", "/"],
   ]) {
-    const res = await app.request(path);
+    const res = await app.request(path, { headers });
     assert.equal(res.status, 302);
     assert.equal(res.headers.get("location"), target);
   }
@@ -414,7 +470,7 @@ async function checkSsrRoutes(tasks) {
     [a, "/glm", "glm"],
     [b, "/index.html", "clock"],
   ];
-  const responses = await Promise.all(cases.map(([app, path]) => app.request(path)));
+  const responses = await Promise.all(cases.map(([app, path]) => app.request(path, { headers })));
   const context = await browser.newContext({ javaScriptEnabled: false });
   const page = await context.newPage();
   for (const [i, [app, path, tab, marker]] of cases.entries()) {
@@ -1064,7 +1120,12 @@ try {
   assert.deepEqual(mounted.errors, []);
   await mounted.context.close();
 
-  await checkSsrRoutes(tasks);
+  const trustDir = await mkdtemp(join(tmpdir(), "mira-layout-"));
+  try {
+    await checkSsrRoutes(tasks, await openBrowserTrust(join(trustDir, "browser-trust.json")));
+  } finally {
+    await rm(trustDir, { recursive: true, force: true });
+  }
   await checkStartRecency(tasks);
   await checkNavigation(tasks);
   const noJsToday = await openFixture(tasks, { tab: "today", js: false });

@@ -9,6 +9,7 @@ import { getRequestListener } from "@hono/node-server";
 import { createServer as createViteServer } from "vite";
 
 import { createApp, type RenderPage } from "./app.ts";
+import { openBrowserTrust } from "./browserTrust.ts";
 import { prepareLocalController } from "./controller.ts";
 import { computeBuildId } from "./buildId.ts";
 import { createPanelServices } from "./hub.ts";
@@ -48,7 +49,9 @@ const vite = await createViteServer({
 const lock = await createLock({ file: defaultLeasesFile() });
 const startController = await prepareLocalController(lock);
 const { hub, focus } = await createPanelServices(build, lock);
+const trust = await openBrowserTrust();
 const app = createApp({
+  trust,
   build,
   hub,
   focus,
@@ -71,11 +74,14 @@ const app = createApp({
 });
 
 const honoListener = getRequestListener(app.fetch);
-handler = (req, res) => vite.middlewares(req, res, () => honoListener(req, res));
+handler = (req, res) => {
+  if (!trust.deadline(req.headers.cookie)) return honoListener(req, res);
+  vite.middlewares(req, res, () => honoListener(req, res));
+};
 
 httpServer.listen(PORT, HOST, () => {
   const controller = startController?.({ hub, focus });
   if (controller) httpServer.once("close", controller.stop);
-  wirePanelSocket(httpServer, hub, controller?.sample);
+  wirePanelSocket(httpServer, hub, trust, lock.verifyControllerKey, controller?.sample);
   process.stdout.write(`[mira-panel] dev server on http://${HOST}:${PORT}/ (build ${build})\n`);
 });

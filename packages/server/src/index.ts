@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { serve } from "@hono/node-server";
 
 import { createApp, type RenderPage } from "./app.ts";
+import { openBrowserTrust } from "./browserTrust.ts";
 import { prepareLocalController } from "./controller.ts";
 import { computeBuildId } from "./buildId.ts";
 import { createPanelServices } from "./hub.ts";
@@ -58,7 +59,9 @@ try {
 const lock = await createLock({ file: defaultLeasesFile() });
 const startController = await prepareLocalController(lock);
 const { hub, focus } = await createPanelServices(build, lock);
+const trust = await openBrowserTrust();
 const app = createApp({
+  trust,
   build,
   hub,
   focus,
@@ -71,6 +74,6 @@ const app = createApp({
 const server = serve({ fetch: app.fetch, port: PORT, hostname: HOST }, () => {
   const controller = startController?.({ hub, focus });
   if (controller) server.once("close", controller.stop);
-  wirePanelSocket(server, hub, controller?.sample);
+  wirePanelSocket(server, hub, trust, lock.verifyControllerKey, controller?.sample);
   process.stdout.write(`[mira-panel] panel on http://${HOST}:${PORT}/ (build ${build})\n`);
 });

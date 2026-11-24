@@ -1,6 +1,7 @@
 <script setup vapor lang="ts">
 // DeepSeek balance card: big total, granted/topped-up split, availability
 // tag. A balance is a point-in-time snapshot — no reset semantics.
+import SourceHeading from "./SourceHeading.vue";
 import { fmtMoney } from "@mira-panel/shared";
 import type { DeepSeekState } from "@mira-panel/shared";
 
@@ -9,15 +10,11 @@ defineProps<{ ds: DeepSeekState }>();
 
 <template>
   <section class="card">
-    <div class="source-heading">
-      <h2>
-        DeepSeek 余额
-        <span v-if="ds.balance && !ds.balance.available" class="tag">不可用</span>
-      </h2>
-      <span class="source-meta">
-        <template v-if="ds.stale">⚠ 数据过期 ・ </template>更新于 {{ ds.fetchedAt }}
-      </span>
-    </div>
+    <SourceHeading
+      title="DeepSeek 余额"
+      :tag="ds.balance && !ds.balance.available ? '不可用' : null"
+      :source="ds"
+    />
     <template v-if="ds.balance">
       <div class="big">
         <span>{{ fmtMoney(ds.balance.total, ds.balance.currency) }}</span

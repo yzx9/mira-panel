@@ -91,8 +91,9 @@ README，出现在电子纸上就是噪声。
   WS 推送与 SSR 嵌入走**同一份投影**（hub 的 `payloadFor`）—— 客户端不做任何
   取数归一化，保证水合与后续推送显示一致。
 - **全 Vapor 组件**：每个 SFC 都按 Vapor 编译（无虚拟 DOM、细粒度响应式）。
-  根组件 `App.vue` 保持 fragment：左栏与 `<main>` 必须是 `.screen` 网格的直接子元素，
-  悬浮层是同级元素但不参与排版；水合走 `createSSRApp + vaporInteropPlugin`（RC 期最稳路径）。
+  `App.vue` 负责页面选择、锁状态和订阅；三页共用 `PanelLayout.vue`，它把侧栏和 `<main>`
+  渲染为 `.screen` 网格的直接子元素，悬浮层是同级元素但不参与排版。今天页组合专注卡和任务清单，
+  写请求由 `useTodayActions` 处理；水合走 `createSSRApp + vaporInteropPlugin`（RC 期最稳路径）。
 - **样式是全局 `<link>`**（`epaper.css`），绝不从 JS import —— 无 JS 的访客拿到的
   页面必须可读**且带样式**。
 - **build id 是唯一整页重载触发器**：启动时对三个包的源码 + web 构建产物做
@@ -391,7 +392,7 @@ store 路径运行，无需 node_modules。`controllerKeyFile` 刻意是 `types.
 - **表格必须显式 `<tbody>`**：vapor 会把 v-for / v-else 的 fragment 锚点以 HTML 注释
   形式输出；裸 `<tr>` 会被解析器包上隐式 tbody，锚点与行的归属关系就被破坏 ——
   水合时行文本会漏出卡片、后续卡片直接消失。所有 `<tr>` 一律包 `<tbody>`。
-- **App 保持两列的直接子元素**：`.screen` 是 30% / 70% 的全高网格；不要用一个 DOM
+- **共享布局保持两列的直接子元素**：`.screen` 是 30% / 70% 的全高网格；不要用一个 DOM
   元素把左栏和 `<main>` 包起来，否则只会生成一个网格项。
 - **水合一致性**：展示串一律出自 shared 格式化器（`toLocaleString` 显式 `'en-US'`、
   时间串服务端预格式化）；操作回执在 SSR 时为空。

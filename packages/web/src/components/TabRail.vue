@@ -37,8 +37,15 @@ const clockSub = computed(
   () => `${fmtMonthDay(new Date(props.clockNow))} ・ ${fmtWeekday(new Date(props.clockNow))}`,
 );
 
-const glmUsed = computed(() => props.glm.fiveHour?.pct ?? null);
-const openaiUsed = computed(() => props.codex.secondary?.usedPct ?? null);
+const quotaPreviews = computed(() => [
+  { name: "GLM", window: "5 小时窗口", used: props.glm.fiveHour?.pct, stale: props.glm.stale },
+  {
+    name: "OpenAI",
+    window: "本周窗口",
+    used: props.codex.secondary?.usedPct,
+    stale: props.codex.stale,
+  },
+]);
 
 const todayCount = computed(() => String(props.today.count ?? "—"));
 const focusPreview = computed(() => {
@@ -86,27 +93,16 @@ const focusPreview = computed(() => {
       >
         <span class="tab-label">LLM 用量</span>
         <span class="llm-preview">
-          <span class="llm-preview-column">
+          <span v-for="quota in quotaPreviews" :key="quota.name" class="llm-preview-column">
             <span class="llm-preview-heading">
-              <b class="llm-preview-name">GLM</b>
-              <span class="llm-preview-window">5 小时窗口</span>
+              <b class="llm-preview-name">{{ quota.name }}</b>
+              <span class="llm-preview-window">{{ quota.window }}</span>
             </span>
             <span class="llm-preview-value"
-              ><b>{{ glmUsed ?? "—" }}</b
+              ><b>{{ quota.used ?? "—" }}</b
               ><span>% 已用</span></span
             >
-            <span v-if="glm.stale" class="llm-preview-status">数据过期</span>
-          </span>
-          <span class="llm-preview-column">
-            <span class="llm-preview-heading">
-              <b class="llm-preview-name">OpenAI</b>
-              <span class="llm-preview-window">本周窗口</span>
-            </span>
-            <span class="llm-preview-value"
-              ><b>{{ openaiUsed ?? "—" }}</b
-              ><span>% 已用</span></span
-            >
-            <span v-if="codex.stale" class="llm-preview-status">数据过期</span>
+            <span v-if="quota.stale" class="llm-preview-status">数据过期</span>
           </span>
         </span>
       </a>

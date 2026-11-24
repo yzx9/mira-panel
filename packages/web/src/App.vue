@@ -1,11 +1,9 @@
 <script setup vapor lang="ts">
-// The rail and main are the two in-flow roots of this fragment and must be
-// direct .screen grid children. The optional overlays are out of flow.
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import type { PanelState, TabId } from "@mira-panel/shared";
-import type { TaskActionReceipt, TodayTaskAction } from "./taskAction.ts";
+import { useTodayActions } from "./composables/useTodayActions";
 import PinPad from "./components/PinPad.vue";
-import TabRail from "./components/TabRail.vue";
+import PanelLayout from "./components/PanelLayout.vue";
 import ClockDetail from "./components/clock/ClockDetail.vue";
 import GlmDetail from "./components/glm/GlmDetail.vue";
 import UsageDetailsDialog from "./components/glm/UsageDetailsDialog.vue";
@@ -35,7 +33,18 @@ const { state, refreshNotice, connectionNotice, refresh } = usePanelState(
   },
 );
 const panelNotice = ref<string | null>(null);
-const taskNotice = ref<string | null>(null);
+const displayNow = computed(() => Math.max(clockNow.value, state.value.now));
+const { blocked, taskNotice, onTaskAction, onReview, onSchedule } = useTodayActions(
+  () => locked.value || connectionNotice.value !== null,
+);
+const railNotice = computed(
+  () =>
+    panelNotice.value ??
+    connectionNotice.value ??
+    taskNotice.value ??
+    refreshNotice.value ??
+    (props.tab === "today" && !state.value.today.ok ? state.value.today.error : null),
+);
 const pinNotice = ref<string | null>(null);
 const pinPad = ref(false);
 
@@ -118,101 +127,21 @@ async function onPinSubmit(pin: string): Promise<void> {
     pinRequestPending.value = false;
   }
 }
-
-const taskPending = ref(false);
-
-const onTaskAction: TodayTaskAction = (...[kind, id, undoToken]) => {
-  const path =
-    kind === "pause" ? "/api/today/pause" : `/api/today/tasks/${encodeURIComponent(id)}/${kind}`;
-  return postTaskAction(path, kind === "undo-done" ? { undoToken } : undefined);
-};
-
-type ReviewRequest = { startedAt: number; decision: "credit" | "ignore" };
-type ScheduleRequest = { scheduledAt: number };
-
-async function onReview(startedAt: number, decision: ReviewRequest["decision"]): Promise<void> {
-  await postTaskAction("/api/today/review", { startedAt, decision });
-}
-
-async function onSchedule(
-  kind: "snooze" | "clear-time",
-  id: string,
-  scheduledAt: number,
-): Promise<void> {
-  await postTaskAction(`/api/today/tasks/${encodeURIComponent(id)}/${kind}`, { scheduledAt });
-}
-
-async function postTaskAction(
-  path: string,
-  body?: ReviewRequest | ScheduleRequest | { undoToken: string },
-): Promise<TaskActionReceipt | null> {
-  if (locked.value || taskPending.value || connectionNotice.value) return null;
-  taskPending.value = true;
-  taskNotice.value = null;
-  const review = body && "decision" in body ? body : undefined;
-  const crediting = review?.decision === "credit";
-  try {
-    const headers: Record<string, string> = { "X-Panel-Write": "1" };
-    if (body) headers["Content-Type"] = "application/json";
-    const res = await fetch(path, {
-      method: "POST",
-      headers,
-      body: body && JSON.stringify(body),
-      keepalive: true,
-    });
-    const { result, undoToken } = (await res.json().catch(() => null)) ?? {};
-    if (res.ok && result === "ok") return typeof undoToken === "string" ? { undoToken } : {};
-    if (res.status === 403) taskNotice.value = "面板已锁定";
-    else if (result === "undo-conflict") taskNotice.value = "已无法撤销，请查看 SP";
-    else if (result === "credit-conflict") taskNotice.value = "无法补记，请核对 SP";
-    else if (result === "schedule-conflict") taskNotice.value = "计划时间已更改，请核对 SP";
-    else if (res.status === 409) taskNotice.value = "另一操作正在处理";
-    else if (result === "save-failed")
-      taskNotice.value = crediting ? "补记状态未保存，请核对 SP" : "操作已生效，但番茄状态未保存";
-    else if (result === "refresh-failed") taskNotice.value = "操作已提交，状态尚未确认";
-    else if (result === "uncertain")
-      taskNotice.value = crediting ? "补记结果未确认，请核对 SP" : "操作结果未确认，请查看 SP";
-    else taskNotice.value = review ? "无法处理该时段" : "操作失败，请检查 SP";
-  } catch {
-    taskNotice.value = crediting
-      ? "补记结果未确认，请核对 SP"
-      : review
-        ? "无法处理该时段"
-        : "操作结果未确认，请查看 SP";
-  } finally {
-    taskPending.value = false;
-  }
-  return null;
-}
 </script>
 
 <template>
-  <TabRail
+  <PanelLayout
     :tab="tab"
-    :glm="state.glm"
-    :codex="state.codex"
-    :today="state.today"
-    :focus="state.focus"
-    :clock-now="Math.max(clockNow, state.now)"
+    :state="state"
+    :clock-now="displayNow"
     :locked="locked"
-    :notice="
-      panelNotice ??
-      connectionNotice ??
-      taskNotice ??
-      refreshNotice ??
-      (tab === 'today' && !state.today.ok ? state.today.error : null)
-    "
-    :inert="pinPad"
+    :notice="railNotice"
+    :pin-open="pinPad"
     @refresh-data="onRefreshData"
     @reload-page="reloadPage"
     @toggle-lock="onToggleLock"
-  />
-  <main :class="{ 'llm-main': tab === 'glm', 'today-main': tab === 'today' }" :inert="pinPad">
-    <ClockDetail
-      v-if="tab === 'clock'"
-      :clock-now="Math.max(clockNow, state.now)"
-      :focus="state.focus"
-    />
+  >
+    <ClockDetail v-if="tab === 'clock'" :clock-now="displayNow" :focus="state.focus" />
     <GlmDetail
       v-else-if="tab === 'glm'"
       :glm="state.glm"
@@ -228,26 +157,28 @@ async function postTaskAction(
       :history="state.todayStats"
       :tracker="state.tracker"
       :focus="state.focus"
-      :now="Math.max(clockNow, state.now)"
-      :blocked="locked || taskPending || connectionNotice !== null"
+      :now="displayNow"
+      :blocked="blocked"
       :task-action="onTaskAction"
       @review="onReview"
       @schedule="onSchedule"
     />
-  </main>
-  <PinPad
-    v-if="pinPad"
-    :notice="pinNotice"
-    :pending="pinRequestPending"
-    @input="pinNotice = null"
-    @submit="onPinSubmit"
-    @cancel="closePinPad"
-  />
-  <UsageDetailsDialog
-    v-if="usageDetail && !locked"
-    :kind="usageDetail"
-    :glm="state.glm"
-    :now="state.now"
-    @close="usageDetail = null"
-  />
+    <template #overlays>
+      <PinPad
+        v-if="pinPad"
+        :notice="pinNotice"
+        :pending="pinRequestPending"
+        @input="pinNotice = null"
+        @submit="onPinSubmit"
+        @cancel="closePinPad"
+      />
+      <UsageDetailsDialog
+        v-if="usageDetail && !locked"
+        :kind="usageDetail"
+        :glm="state.glm"
+        :now="state.now"
+        @close="usageDetail = null"
+      />
+    </template>
+  </PanelLayout>
 </template>

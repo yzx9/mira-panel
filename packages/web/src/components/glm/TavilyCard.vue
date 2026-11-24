@@ -3,6 +3,7 @@
 // + Bar + plan tag), this key's own counter is a row. The monthly reset is
 // derived at render from state.now via nextMonthStart — hydration-exact and
 // advancing with every poll (the payload carries no reset timestamp).
+import SourceHeading from "./SourceHeading.vue";
 import { computed } from "vue";
 import { fmtInt, nextMonthStart, resetInText } from "@mira-panel/shared";
 import type { TavilyState } from "@mira-panel/shared";
@@ -19,15 +20,7 @@ const resetIn = computed(() => resetInText(nextMonthStart(props.now), props.now)
 
 <template>
   <section class="card">
-    <div class="source-heading">
-      <h2>
-        Tavily 积分
-        <span v-if="usage" class="tag">{{ usage.plan || "本月" }}</span>
-      </h2>
-      <span class="source-meta">
-        <template v-if="tv.stale">⚠ 数据过期 ・ </template>更新于 {{ tv.fetchedAt }}
-      </span>
-    </div>
+    <SourceHeading title="Tavily 积分" :tag="usage ? usage.plan || '本月' : null" :source="tv" />
     <template v-if="usage">
       <div class="big">
         <span>{{ fmtInt(usage.used) }}</span

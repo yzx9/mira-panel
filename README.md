@@ -3,8 +3,8 @@
 BOOX Mira 电子纸面板（树莓派 kiosk 的落地页），一个**全高双栏（左侧 30% 页签与操作、右侧详情）**的应用。
 
 - **服务地址：** `http://<panel-host>:15932`（面板主机，监听 `0.0.0.0:15932`）
-- **树莓派侧：** 需要离线时钟时，让 Firefox 打开本机 `http://127.0.0.1:15933/kiosk/`；其他浏览器仍可直连面板。
-- **防火墙：** 仅向可信局域网开放面板端口；SP Desktop REST 和 Pi 的 kiosk 入口都留在各自回环地址。
+- **树莓派侧：** Firefox 直接打开面板 URL，不需要树莓派本地服务。
+- **防火墙：** 仅向可信局域网开放面板端口；SP Desktop REST 仅绑定回环地址。
 
 ## 仓库结构（npm workspaces monorepo）
 
@@ -17,7 +17,6 @@ mira-panel/
     ├── shared/   # @mira-panel/shared — PanelState 视图模型、WS 订阅契约（topic/消息）、格式化器、常量
     ├── server/   # @mira-panel/server — Hono 应用 + 订阅 hub + 四个纯取数数据层 + SSR 外壳拼装
     ├── companion/ # macOS 屏幕事件、系统通知与分机上报入口
-    ├── kiosk/    # Pi 本机提供的离线时钟和在线页交接逻辑
     └── web/      # @mira-panel/web  — Vue 3.6 RC 全 Vapor 组件，SSR + 水合
 ```
 
@@ -36,14 +35,14 @@ devShell 提供 `nodejs_24`（原生 type-stripping 跑 `.ts`，无需编译）�
 
 ## 常用命令
 
-| 命令                        | 作用                                                                            |
-| --------------------------- | ------------------------------------------------------------------------------- |
-| `npm run dev`               | 开发：单进程 = node:http + Vite 中间件（SSR/HMR）+ Hono（API/静态兜底）         |
-| `npm run build`             | 产出在线页 `packages/web/dist/{client,server}` 和离线入口 `packages/kiosk/dist` |
-| `npm start`                 | 生产：Hono 直接跑（需先 `npm run build`）                                       |
-| `npm run typecheck`         | 三个包串联的 tsc / vue-tsc 检查（运行时不做类型检查，这是唯一门禁）             |
-| `npm test`                  | shared 格式化器 + server 数据层解析 + hub 订阅行为的黄金用例（node:test）       |
-| `npm run fmt` / `fmt:check` | oxfmt 全仓格式化 / 校验                                                         |
+| 命令                        | 作用                                                                      |
+| --------------------------- | ------------------------------------------------------------------------- |
+| `npm run dev`               | 开发：单进程 = node:http + Vite 中间件（SSR/HMR）+ Hono（API/静态兜底）   |
+| `npm run build`             | 产出 `packages/web/dist/{client,server}`（浏览器资源和 SSR bundle）       |
+| `npm start`                 | 生产：Hono 直接跑（需先 `npm run build`）                                 |
+| `npm run typecheck`         | 三个包串联的 tsc / vue-tsc 检查（运行时不做类型检查，这是唯一门禁）       |
+| `npm test`                  | shared 格式化器 + server 数据层解析 + hub 订阅行为的黄金用例（node:test） |
+| `npm run fmt` / `fmt:check` | oxfmt 全仓格式化 / 校验                                                   |
 
 Linux 主 checkout 的服务进程管理走 `justfile`：`just status`（监听 + 健康检查）、`just restart`（重启）、
 `just deploy`（构建 + 重启，merge 之后用它）、`just logs`。重启逻辑在
@@ -54,7 +53,7 @@ Linux 主 checkout 的服务进程管理走 `justfile`：`just status`（监听 
 `PANEL_ENV_FILE` 继承主 checkout 的 `.env`，见「安全」节），合并后记得从
 主 checkout `just deploy` 替换掉它。
 
-## Mac 主服务 + 可离线的树莓派
+## Mac 主服务与树莓派显示
 
 **Mac（Home Manager）：** 在已登录的图形会话运行主服务，和 Super Productivity Desktop 同机。主服务自己监听屏幕状态、发通知，不要再启动同一台 Mac 上的 companion。登录前、睡眠时和离开家时不要求主服务可达。
 
@@ -68,19 +67,9 @@ services.mira-panel-host = {
 
 `envFile` 是自行提供的私有文件的绝对路径（权限 0600），不是 Nix path。设好本机 `SUPER_PRODUCTIVITY_API`、Desktop REST token、`PANEL_PIN` 和所需数据源；Codex 需要该登录用户的 CLI 登录态及可找到的 `CODEX_BIN`。本机监听不需要 `PANEL_CONTROLLER_KEY`。`notifications = false` 仅静音；`localController = false` 关闭本机控制器。源码方式仍可 `npm run build` 后 `npm start`；Darwin 默认监听，若未提供编译好的 `PANEL_SCREEN_HELPER` 则需要系统 Swift 工具链。预览实例可用**进程环境变量** `PANEL_LOCAL_CONTROLLER=0` 禁用；`PANEL_NOTIFICATIONS=0` 仅静音。Linux 继续支持服务端 + 独立 Mac companion。
 
-**树莓派（NixOS）：** 本地服务直接提供极小的时钟页面，将在线面板和 `/ws` 同源转发给 Mac，不运行第二套任务服务，也不保管任何面板密钥。
+**树莓派：** Firefox 直接打开 Mac 上的面板地址。页面加载后由浏览器读取树莓派系统时间，断网不影响走时；其他数据允许过期，不补发离线操作。Mac 回来后，原页面自动重连，按服务端确认的锁态和订阅更新。离线时无需刷新，也不支持重新加载页面或重启浏览器后离线打开。
 
-```nix
-imports = [ mira-panel.nixosModules.panelKiosk ];
-services.mira-panel-kiosk = {
-  enable = true;
-  upstream = "http://<panel-host>:15932"; # 换成配置中的稳定 LAN 地址
-};
-```
-
-在仓库外的 `hosts/<kiosk-host>/cage.nix` 将 Firefox 启动地址改为 `http://127.0.0.1:15933/kiosk/`，并让启动 Firefox 的服务 `Requires=` / `After=mira-panel-kiosk.service`。不要等待 Mac 或 `network-online` 才启动时钟。Mac 不可达时，刷新、重启浏览器和重启 Pi 都能看到 Pi 的日期和时间（断电冷启动后的绝对时间准确性需要 RTC 或独立校时）。在线页面加载且收到本次订阅的锁态确认后才接管显示；离线不缓存私有 SSR，不排队写操作。
-
-**切换和回退：** 先构建两端、检查 Pi 离线启动，再停旧服务和重复 companion 后启用 Mac 主服务。专注状态要接续时，在停止写入后迁移 `focus.json`，不要复制租约或把 `.env` 放入 Nix store。测试带走 Mac、离线刷新，再带回已解锁的 Mac；还要用手动锁定、Mac 锁屏各测一次。回退时先停新写入者，再恢复原服务、companion 与 kiosk URL。`/healthz` 只代表后端在运行，不能代替页面和 WS 验收。
+**切换和回退：** 停旧服务和重复 companion，再启用 Mac 主服务并将 Firefox 指向它。要接续专注状态，请在停止写入后迁移 `focus.json`，不要复制租约或把 `.env` 放入 Nix store。保持页面打开，测试带走 Mac 后分钟继续变化、带回已解锁的 Mac 后自动恢复，以及此前手动锁定时不误开。回退时先停新写入者，再恢复原服务、companion 与面板 URL。
 
 ## 页面结构
 

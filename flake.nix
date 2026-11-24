@@ -91,7 +91,6 @@
         };
       });
       homeManagerModules.panelHost = import ./nix/panel-host.nix { inherit self screenWatchFor; };
-      nixosModules.panelKiosk = import ./nix/panel-kiosk.nix { inherit self; };
 
       devShells = forAll (
         system:

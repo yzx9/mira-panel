@@ -8,14 +8,10 @@ pkgs.buildNpmPackage {
   nodejs = pkgs.nodejs_24;
   npmDeps = pkgs.importNpmLock { npmRoot = src; };
   npmConfigHook = pkgs.importNpmLock.npmConfigHook;
-  outputs = [
-    "out"
-    "kiosk"
-  ];
   nativeBuildInputs = [ pkgs.makeWrapper ];
   installPhase = ''
     runHook preInstall
-    mkdir -p $out/lib/mira-panel/packages $out/bin $kiosk
+    mkdir -p $out/lib/mira-panel/packages $out/bin
     cp -r packages/{server,web,shared,companion} $out/lib/mira-panel/packages/
     cp -r node_modules package.json $out/lib/mira-panel/
     # Do not leave workspace links pointing at the temporary build tree or
@@ -27,7 +23,6 @@ pkgs.buildNpmPackage {
     done
     makeWrapper ${pkgs.lib.getExe pkgs.nodejs_24} $out/bin/mira-panel \
       --add-flags $out/lib/mira-panel/packages/server/src/index.ts
-    cp -r packages/kiosk/dist/. $kiosk/
     runHook postInstall
   '';
 }

@@ -17,7 +17,6 @@ const {
   unlock,
   pinConfigured,
   refresh,
-  reloadPage,
   refreshNotice,
   connectionNotice,
   taskNotice,
@@ -58,6 +57,14 @@ function onRefreshData(): void {
   panelNotice.value = null;
   taskNotice.value = null;
   refresh(true);
+}
+
+// Deliberately NOT gated on locked: the lease lives on the server and a
+// locked GET redirects to the clock page, so a reload just lands back on
+// the locked clock — safe recovery for a wedged page (ghosted e-paper, a
+// stuck socket) that neither leaks data nor disturbs the lock.
+function reloadPage(): void {
+  location.reload();
 }
 
 function onToggleLock(): void {

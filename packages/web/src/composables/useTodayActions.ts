@@ -4,6 +4,11 @@ import type { TaskActionReceipt, TodayTaskAction } from "../taskAction.ts";
 export function useTodayActions(unavailable: () => boolean) {
   const taskPending = ref(false);
   const taskNotice = ref<string | null>(null);
+  let pageGeneration = 0;
+  function leavePage() {
+    pageGeneration++;
+    taskNotice.value = null;
+  }
   const blocked = computed(() => unavailable() || taskPending.value);
 
   const onTaskAction: TodayTaskAction = (...[kind, id, undoToken]) => {
@@ -32,6 +37,7 @@ export function useTodayActions(unavailable: () => boolean) {
     body?: ReviewRequest | ScheduleRequest | { undoToken: string },
   ): Promise<TaskActionReceipt | null> {
     if (blocked.value) return null;
+    const generation = pageGeneration;
     taskPending.value = true;
     taskNotice.value = null;
     const review = body && "decision" in body ? body : undefined;
@@ -46,6 +52,7 @@ export function useTodayActions(unavailable: () => boolean) {
         keepalive: true,
       });
       const { result, undoToken } = (await res.json().catch(() => null)) ?? {};
+      if (generation !== pageGeneration) return null;
       if (res.ok && result === "ok") return typeof undoToken === "string" ? { undoToken } : {};
       if (res.status === 403) taskNotice.value = "面板已锁定";
       else if (result === "undo-conflict") taskNotice.value = "已无法撤销，请查看 SP";
@@ -59,6 +66,7 @@ export function useTodayActions(unavailable: () => boolean) {
         taskNotice.value = crediting ? "补记结果未确认，请核对 SP" : "操作结果未确认，请查看 SP";
       else taskNotice.value = review ? "无法处理该时段" : "操作失败，请检查 SP";
     } catch {
+      if (generation !== pageGeneration) return null;
       taskNotice.value = crediting
         ? "补记结果未确认，请核对 SP"
         : review
@@ -70,5 +78,5 @@ export function useTodayActions(unavailable: () => boolean) {
     return null;
   }
 
-  return { blocked, taskNotice, onTaskAction, onReview, onSchedule };
+  return { blocked, taskNotice, leavePage, onTaskAction, onReview, onSchedule };
 }

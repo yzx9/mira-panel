@@ -2,10 +2,12 @@
 // provide PLAYWRIGHT_MODULE / CHROMIUM_BIN when using Nix's browser tooling.
 // No application server, provider login or upstream requests are involved.
 import assert from "node:assert/strict";
+import { EventEmitter, once } from "node:events";
 import { readFile, mkdir } from "node:fs/promises";
 import { resolve, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { TODAY_PAGE_ROWS } from "@mira-panel/shared";
+import { createApp } from "../packages/server/src/app.ts";
 import { assemble, tabTitle } from "../packages/server/src/template.ts";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
@@ -84,6 +86,7 @@ async function openFixture(
     js = true,
     locked = false,
     pinConfigured = true,
+    manualFrames = false,
   } = {},
 ) {
   const context = await browser.newContext({
@@ -104,21 +107,41 @@ async function openFixture(
       errors.push(msg.text());
   });
   await page.clock.setFixedTime(now);
-  let acceptSubscription;
+  const events = new EventEmitter();
+  const messages = { subscribe: [], refresh: [] };
   let connection;
-  const subscribed = new Promise((r) => {
-    acceptSubscription = r;
-  });
+  let connections = 0;
+  let documents = 0;
+  const send = (msg) => {
+    if (msg.type === "locked") locked = msg.locked;
+    connection.send(JSON.stringify(msg));
+  };
+  const hello = (subscription) =>
+    send({
+      type: "hello",
+      build: fixture.build,
+      now,
+      locked,
+      subscriptionId: subscription.subscriptionId,
+    });
+  const ack = (refresh) => send({ type: "ack", requestId: refresh.requestId });
+  async function received(type, index) {
+    const signal = AbortSignal.timeout(10_000);
+    while (messages[type].length <= index) await once(events, type, { signal });
+    return messages[type][index];
+  }
   await page.routeWebSocket("**/ws", (socket) => {
+    connections++;
     connection = socket;
     socket.onMessage((raw) => {
       const msg = JSON.parse(String(raw));
-      if (msg.type === "subscribe") {
-        socket.send(JSON.stringify({ type: "hello", build: fixture.build, now, locked }));
-        acceptSubscription();
-      } else if (msg.type === "refresh") {
-        socket.send(JSON.stringify({ type: "ack" }));
+      if (msg.type !== "subscribe" && msg.type !== "refresh") return;
+      messages[msg.type].push(msg);
+      if (!manualFrames) {
+        if (msg.type === "subscribe") hello(msg);
+        else ack(msg);
       }
+      events.emit(msg.type);
     });
   });
   const html = assemble(shell, {
@@ -133,28 +156,22 @@ async function openFixture(
     } else if (url.pathname.startsWith("/api/")) {
       await route.fulfill({ status: 501, body: "No fixture for this API route" });
     } else {
+      if (route.request().resourceType() === "document") documents++;
       await route.fulfill({ contentType: "text/html", body: html });
     }
   });
   await page.goto("http://mira-panel.invalid/" + (tab === "clock" ? "" : tab));
-  let timeout;
-  try {
-    if (js)
-      await Promise.race([
-        subscribed,
-        new Promise((_, reject) => {
-          timeout = setTimeout(() => reject(new Error("hydration did not subscribe")), 10000);
-        }),
-      ]);
-  } finally {
-    clearTimeout(timeout);
-  }
+  if (js) await received("subscribe", 0);
   await page.evaluate(() => document.fonts.ready);
   return {
     context,
     page,
     errors,
-    send: (msg) => connection.send(JSON.stringify(msg)),
+    received,
+    send,
+    hello,
+    ack,
+    counts: () => ({ documents, connections }),
     disconnect: () => connection.close(),
   };
 }
@@ -342,6 +359,298 @@ async function assertPager(controls, previousDisabled, nextDisabled) {
 }
 async function screenshot(page, name) {
   if (artifacts) await page.screenshot({ path: join(artifacts, `${name}.png`) });
+}
+// Use Hono's real route table and production renderer, but no listeners,
+// lease files or upstreams. Render all requests before inspecting any HTML:
+// a module-global memory history or data cache would cross-contaminate them.
+async function checkSsrRoutes(tasks) {
+  function appFor(marker, locked) {
+    return createApp({
+      build: tasks.build,
+      hub: {
+        get: async (source) => ({
+          ...health,
+          payload:
+            source === "today"
+              ? {
+                  ...tasks.today,
+                  count: 1,
+                  rows: [{ ...tasks.today.rows[0], title: marker }],
+                }
+              : null,
+        }),
+        peek: () => null,
+      },
+      lock: { isLocked: () => locked, onUnlock() {}, pinConfigured: () => true },
+      focus: { returned() {} },
+      renderPage: async (tab, state, locked, pinConfigured) =>
+        assemble(shell, {
+          title: tabTitle(tab),
+          appHtml: await render(tab, state, locked, pinConfigured),
+          bootstrap: { tab, state, locked, pinConfigured },
+        }),
+      staticRoots: [],
+      clientInfo: () => null,
+    });
+  }
+  const a = appFor("并发样本甲", false);
+  const b = appFor("并发样本乙", false);
+  const locked = appFor("锁定样本", true);
+  for (const [app, path, target] of [
+    [a, "/vikunja", "/today"],
+    [locked, "/vikunja", "/"],
+    [locked, "/today", "/"],
+  ]) {
+    const res = await app.request(path);
+    assert.equal(res.status, 302);
+    assert.equal(res.headers.get("location"), target);
+  }
+  const cases = [
+    [a, "/today", "today", "并发样本甲"],
+    [locked, "/clock", "clock"],
+    [b, "/today", "today", "并发样本乙"],
+    [a, "/glm", "glm"],
+    [b, "/index.html", "clock"],
+  ];
+  const responses = await Promise.all(cases.map(([app, path]) => app.request(path)));
+  const context = await browser.newContext({ javaScriptEnabled: false });
+  const page = await context.newPage();
+  for (const [i, [app, path, tab, marker]] of cases.entries()) {
+    const res = responses[i];
+    assert.equal(res.status, 200);
+    // Navigate to the original alias, with document JS disabled; assert
+    // visible SSR text, not an accidental match in the JSON bootstrap.
+    const body = await res.text();
+    await page.route("**/*", (route) =>
+      route.request().resourceType() === "document"
+        ? route.fulfill({ contentType: "text/html", body })
+        : new URL(route.request().url()).pathname.startsWith("/assets/")
+          ? route.fulfill({ path: join(client, new URL(route.request().url()).pathname) })
+          : route.fulfill({ status: 204 }),
+    );
+    await page.goto(`http://mira-panel.invalid${path}`);
+    const main = page.locator("main");
+    assert.equal(await page.title(), tabTitle(tab));
+    assert.equal(
+      await page.locator('nav a[aria-current="page"]').getAttribute("href"),
+      tab === "clock" ? "/" : `/${tab}`,
+    );
+    assert.ok(
+      await main
+        .locator({ today: ".today-list", glm: ".llm-card", clock: ".clock-time" }[tab])
+        .first()
+        .isVisible(),
+    );
+    const text = await main.innerText();
+    const markers = text.match(/并发样本[甲乙]|锁定样本/g) ?? [];
+    assert.deepEqual(markers, marker ? [marker] : []);
+    assert.ok(
+      await page
+        .getByRole("button", { name: app === locked ? "解锁" : "锁定", exact: true })
+        .isVisible(),
+    );
+    await page.unroute("**/*");
+  }
+  await context.close();
+}
+// Drive the wire one frame at a time: navigating never waits for a hello, a
+// fetch, or even one replayed topic. A matching hello fences the FIFO stream;
+// updates themselves intentionally have no request/subscription identifier.
+async function checkNavigation(tasks) {
+  const initial = await openFixture(tasks, { tab: "today", manualFrames: true });
+  // The SSR bootstrap itself is authoritative; don't wait for a redundant
+  // hello/replay before permitting actions on the first document.
+  assert.ok(
+    await initial.page.getByRole("button", { name: "完成 示例任务 1", exact: true }).isEnabled(),
+  );
+  assert.deepEqual(initial.errors, []);
+  await initial.context.close();
+
+  const boot = structuredClone(state);
+  boot.today = { ...health, count: tasks.today.count, rows: null, plan: null };
+  const f = await openFixture(boot, { manualFrames: true });
+  const { page } = f;
+  const main = page.locator("main");
+  const rail = await page.locator(".rail").elementHandle();
+  const links = page.locator(".rail nav a");
+  const task = page.getByRole("button", { name: "完成 示例任务 1", exact: true });
+  const update = (topic, data) => f.send({ type: "update", topic, now, data });
+  const clickTab = (path) => page.locator(`.rail nav a[href="${path}"]`).click();
+  let next = 0;
+  const ids = new Set();
+  let connections = 1;
+  async function routeIs(tab) {
+    const path = tab === "clock" ? "/" : `/${tab}`;
+    await page.waitForFunction(
+      ([path, title]) => location.pathname === path && document.title === title,
+      [path, tabTitle(tab)],
+    );
+    await page.locator(`.rail nav a[href="${path}"][aria-current="page"]`).waitFor();
+    assert.equal(await page.locator('.rail nav a[aria-current="page"]').count(), 1);
+    assert.deepEqual(await links.evaluateAll((as) => as.map((a) => a.getAttribute("href"))), [
+      "/",
+      "/today",
+      "/glm",
+    ]);
+    assert.deepEqual(f.counts(), { documents: 1, connections });
+    assert.ok(
+      await rail.evaluate(
+        (el) => el.ownerDocument === document && el === document.querySelector(".rail"),
+      ),
+    );
+  }
+  async function subscription(tab) {
+    const msg = await f.received("subscribe", next++);
+    assert.equal(msg.tab, tab);
+    assert.ok(Number.isSafeInteger(msg.subscriptionId));
+    assert.ok(!ids.has(msg.subscriptionId), "subscription IDs must be distinct on one connection");
+    ids.add(msg.subscriptionId);
+    await routeIs(tab);
+    return msg;
+  }
+  // A visible change in an *accepted* rail frame proves earlier queued
+  // messages have been delivered, before making negative assertions.
+  async function barrier(pct) {
+    update("glm:rail", { ...health, fiveHour: { ...state.glm.fiveHour, pct } });
+    await page.waitForFunction(
+      (n) => document.querySelector(".llm-preview").innerText.includes(`${n}`),
+      pct,
+    );
+  }
+  async function writesEnabled() {
+    await page.waitForFunction(
+      () => document.querySelector('[aria-label="完成 示例任务 1"]')?.disabled === false,
+    );
+  }
+  const loading = main.getByText(/正在加载/).first();
+  f.hello(await subscription("glm"));
+  await clickTab("/today");
+  const skippedToday = await subscription("today");
+  await loading.waitFor();
+  assert.equal(await task.count(), 0);
+  assert.doesNotMatch(await main.innerText(), /暂无待办/);
+  await page.goBack();
+  const skippedGlm = await subscription("glm");
+  assert.match(await main.innerText(), /更新于 17:59/); // warm GLM, no hello
+  await page.goForward();
+  const current = await subscription("today");
+  await loading.waitFor();
+  // A delayed hello+replay for the *same* tab two clicks ago cannot
+  // populate the cold cache or contribute to this route's write readiness.
+  f.hello(skippedToday);
+  update("today:full", { ...tasks.today, rows: [{ ...tasks.today.rows[0], title: "旧订阅任务" }] });
+  update("today:focus", tasks.focus);
+  f.hello(skippedGlm);
+  f.hello(current);
+  await barrier(71);
+  assert.doesNotMatch(await main.innerText(), /旧订阅任务/);
+  assert.ok(await loading.isVisible());
+  update("today:full", tasks.today);
+  update("today:tracker", tasks.tracker);
+  await barrier(72);
+  // A partially loaded implementation may withhold the row altogether.
+  assert.ok(!(await task.count()) || (await task.isDisabled()));
+  update("today:focus", tasks.focus);
+  await writesEnabled(); // today:stats is still withheld
+
+  await page.getByRole("button", { name: "刷新数据" }).click();
+  const oldRefresh = await f.received("refresh", 0);
+  await clickTab("/glm");
+  f.hello(await subscription("glm"));
+  update("today:focus-rail", state.focus);
+  update("today:counts", { ...health, count: 97 });
+  await page
+    .locator(".today-preview-count")
+    .getByText(/97\s*项/)
+    .first()
+    .waitFor();
+  await page.goBack();
+  const warm = await subscription("today");
+  // Off-tab count/focus projections must not overwrite richer detail snapshots.
+  assert.match(await main.locator('[data-metric="remaining"]').innerText(), /11\s*\/\s*14/);
+  assert.match(await main.locator(".focus-card").innerText(), /示例任务 3/);
+  assert.ok(await task.isVisible());
+  assert.ok(await task.isDisabled());
+  f.hello(warm);
+  await page.getByRole("button", { name: "刷新数据" }).click();
+  const freshRefresh = await f.received("refresh", 1);
+  assert.ok(Number.isSafeInteger(oldRefresh.requestId));
+  assert.ok(Number.isSafeInteger(freshRefresh.requestId));
+  assert.notEqual(freshRefresh.requestId, oldRefresh.requestId);
+  f.ack(oldRefresh);
+  update("today:full", tasks.today);
+  update("today:focus", tasks.focus);
+  await barrier(73);
+  assert.ok(await task.isDisabled()); // a cached tracker is not a replay
+  assert.doesNotMatch(await page.locator(".rail-notice").innerText(), /已检查数据/);
+  f.ack(freshRefresh);
+  await page.getByText("已检查数据", { exact: true }).waitFor();
+  update("today:tracker", tasks.tracker);
+  await writesEnabled();
+
+  await f.disconnect();
+  await page.getByText("⚠ 连接断开", { exact: true }).waitFor();
+  assert.ok(await task.isDisabled());
+  connections++;
+  ids.clear();
+  const reconnect = await subscription("today");
+  assert.ok(await task.isDisabled());
+  f.hello(reconnect);
+  update("today:tracker", tasks.tracker);
+  update("today:focus", tasks.focus);
+  await barrier(74);
+  assert.ok(await task.isDisabled()); // a cached list is not a replay either
+  update("today:full", tasks.today);
+  await writesEnabled();
+
+  // The history entry behind Today is a data tab. Lock must hide all
+  // private detail and prevent Back from reactivating that entry.
+  f.send({ type: "locked", now, locked: true });
+  f.hello(await subscription("clock"));
+  await page.getByRole("button", { name: "解锁", exact: true }).waitFor();
+  await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        window.addEventListener("popstate", () => resolve(), { once: true });
+        history.back();
+      }),
+  );
+  await routeIs("clock");
+  assert.equal(await main.locator(".today-list, .llm-card").count(), 0);
+  // Exercise a successful local PIN POST (and use its actual lease level
+  // in future hellos), not just a synthetic remote unlock broadcast.
+  await page.route("**/api/unlock", async (route) => {
+    assert.equal(route.request().method(), "POST");
+    assert.equal(route.request().headers()["x-panel-write"], "1");
+    f.send({ type: "locked", now, locked: false });
+    await route.fulfill({ json: { ok: true } });
+  });
+  await page.getByRole("button", { name: "解锁", exact: true }).click();
+  const pad = page.getByRole("dialog", { name: "输入解锁 PIN" });
+  for (const digit of ["1", "2", "3", "4"])
+    await pad.getByRole("button", { name: digit, exact: true }).click();
+  await pad.getByRole("button", { name: "解锁" }).click();
+  // An implementation may renew the unlocked clock subscription before
+  // the router completes its replace to the remembered data tab.
+  if ((await f.received("subscribe", next)).tab === "clock") next++;
+  const unlocked = await subscription("today");
+  await loading.waitFor();
+  assert.equal(await task.count(), 0, "lock purged warm task details");
+  f.hello(unlocked);
+  update("today:full", tasks.today);
+  update("today:focus", tasks.focus);
+  update("today:tracker", tasks.tracker);
+  await writesEnabled();
+  await clickTab("/glm");
+  const coldGlm = await subscription("glm");
+  await loading.waitFor();
+  assert.doesNotMatch(await main.innerText(), /更新于 17:59/);
+  f.hello(coldGlm);
+  update("deepseek", { ...state.deepseek, fetchedAt: "18:33" });
+  await main.getByText(/更新于 18:33/).waitFor();
+  assert.ok(await loading.isVisible(), "an individual card can become ready before its siblings");
+  assert.deepEqual(f.errors, []);
+  await f.context.close();
 }
 try {
   const { context, page, errors, send } = await openFixture(state);
@@ -633,6 +942,8 @@ try {
   };
   tasks.tracker.current = { id: "task-3", title: "示例任务 3" };
   tasks.focus = { phase: "work", startedAt: now - 12 * 60_000, endsAt: now + 13 * 60_000 };
+  await checkSsrRoutes(tasks);
+  await checkNavigation(tasks);
   const noJsToday = await openFixture(tasks, { tab: "today", js: false });
   assert.equal(TODAY_PAGE_ROWS, 8);
   const noJsLogged = noJsToday.page.locator('.today-footer .today-summary [data-metric="logged"]');
@@ -1309,7 +1620,7 @@ try {
   await assertFits(noJs.page);
   await noJs.context.close();
   console.log(
-    `Panel browser acceptance passed (${checks} layout checks; rail, lock, PIN, tasks, dialogs, SSR and live updates).`,
+    `Panel browser acceptance passed (${checks} layout checks; route history, cache replay, lock, PIN, tasks, dialogs and concurrent SSR).`,
   );
 } finally {
   await browser.close();

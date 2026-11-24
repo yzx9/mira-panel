@@ -18,5 +18,10 @@
   "devDependencies": {
     "oxfmt": "^0.73.0",
     "typescript": "~5.9.0"
+  },
+  "overrides": {
+    "vue-router@4.6.5": {
+      "vue": "3.6.0-rc.11"
+    }
   }
 }

@@ -1,27 +1,29 @@
 <script setup vapor lang="ts">
 // LLM tab body: GLM summary, Codex quotas and the two provider cards.
 // Breakdown dialogs are owned by App so they overlay the fixed canvas.
-import type { CodexState, DeepSeekState, GlmState, TavilyState } from "@mira-panel/shared";
+import { usePanel } from "../../panel";
+import PendingCard from "../PendingCard.vue";
 import CodexCard from "./CodexCard.vue";
 import DeepSeekCard from "./DeepSeekCard.vue";
 import GlmSummaryCard from "./GlmSummaryCard.vue";
 import TavilyCard from "./TavilyCard.vue";
-import type { UsageDetailKind } from "./usageDetails.ts";
-
-const emit = defineEmits<{ details: [kind: UsageDetailKind] }>();
-
-defineProps<{
-  glm: GlmState;
-  codex: CodexState;
-  now: number;
-  deepseek: DeepSeekState;
-  tavily: TavilyState;
-}>();
+const { state, hasTopic, usageDetail } = usePanel();
 </script>
 
 <template>
-  <GlmSummaryCard :glm="glm" :now="now" @details="emit('details', $event)" />
-  <CodexCard :codex="codex" :now="now" />
-  <DeepSeekCard :ds="deepseek" />
-  <TavilyCard :tv="tavily" :now="now" />
+  <GlmSummaryCard
+    v-if="hasTopic('glm:quota') || hasTopic('glm:usage')"
+    :glm="state.glm"
+    :now="state.now"
+    :waiting-quota="!hasTopic('glm:quota')"
+    :waiting-usage="!hasTopic('glm:usage')"
+    @details="usageDetail = $event"
+  />
+  <PendingCard v-else class="wide llm-card" title="GLM 用量" />
+  <CodexCard v-if="hasTopic('codex:full')" :codex="state.codex" :now="state.now" />
+  <PendingCard v-else class="wide llm-card" title="OpenAI Codex" />
+  <DeepSeekCard v-if="hasTopic('deepseek')" :ds="state.deepseek" />
+  <PendingCard v-else title="DeepSeek 余额" />
+  <TavilyCard v-if="hasTopic('tavily')" :tv="state.tavily" :now="state.now" />
+  <PendingCard v-else title="Tavily 积分" />
 </template>

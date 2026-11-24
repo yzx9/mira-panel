@@ -193,9 +193,8 @@ export function createApp(deps: AppDeps): Hono {
 
   app.get("/healthz", (c) => c.text("ok\n"));
 
-  // One tab = one URL = one SSR pass. No client-side routing, so a tab switch
-  // is a normal navigation the e-paper repaints anyway. The bootstrap is
-  // tab-aware: stateFor embeds exactly the slices the tab's WS topics carry.
+  // Direct requests (including no-JS links) get a full tab-specific bootstrap.
+  // After hydration Vue Router navigates without another document request.
   const page = (tab: TabId) => async (c: Context) => {
     if (!deps.renderPage) return c.text("web package not built — run `npm run build` first", 503);
     const locked = deps.lock.isLocked();
@@ -208,7 +207,8 @@ export function createApp(deps: AppDeps): Hono {
     if (nowLocked && tab !== "clock") return c.redirect("/");
     if (nowLocked) state.focus = IDLE_FOCUS;
     const html = await deps.renderPage(tab, state, nowLocked, deps.lock.pinConfigured());
-    if (tab !== "clock" && deps.lock.isLocked()) return c.redirect("/");
+    // Discard an unlocked render if the lease expired while Vue was rendering.
+    if (!nowLocked && deps.lock.isLocked()) return c.redirect("/");
     return c.html(html);
   };
   const clockPage = page("clock");

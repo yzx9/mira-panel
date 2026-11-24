@@ -16,7 +16,6 @@ const emit = defineEmits<{ "refresh-data": []; "reload-page": []; "toggle-lock":
 <template>
   <!-- Keep the rail and main as direct .screen grid children. Overlays are out of flow. -->
   <TabRail
-    :tab="tab"
     :glm="state.glm"
     :codex="state.codex"
     :today="state.today"

@@ -20,8 +20,7 @@ export function useLock(initial: boolean) {
   function rememberTab(): void {
     try {
       const path = location.pathname;
-      if (path !== "/" && path !== "/clock" && path !== "/index.html")
-        localStorage.setItem(RETURN_TAB_KEY, path);
+      if (path === "/glm" || path === "/today") localStorage.setItem(RETURN_TAB_KEY, path);
     } catch {
       // private mode &c. — staying on the clock page after unlock is fine
     }
@@ -32,7 +31,7 @@ export function useLock(initial: boolean) {
     try {
       const path = localStorage.getItem(RETURN_TAB_KEY);
       localStorage.removeItem(RETURN_TAB_KEY);
-      return path;
+      return path === "/glm" || path === "/today" ? path : null;
     } catch {
       return null;
     }

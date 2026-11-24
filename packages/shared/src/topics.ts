@@ -38,8 +38,7 @@ export type TopicId =
   | "deepseek" // balance card (GLM tab)
   | "tavily"; // credits card (GLM tab)
 
-/** What each tab declares on connect. Static for a page's lifetime — a tab
- *  switch is a full navigation, so the set never changes mid-connection. */
+/** Each subscribe replaces the connection's topics with the selected tab's set. */
 export const TOPICS_FOR_TAB: Record<TabId, readonly TopicId[]> = {
   clock: ["glm:rail", "codex:rail", "today:counts", "today:focus-rail"],
   glm: [
@@ -97,6 +96,8 @@ export interface TopicPayloadMap {
 
 export interface SubscribeMsg {
   type: "subscribe";
+  /** Echoed in hello to identify the tab declaration it acknowledges. */
+  subscriptionId?: number;
   tab: TabId;
   vw?: number;
   vh?: number;
@@ -105,12 +106,15 @@ export interface SubscribeMsg {
 
 export interface RefreshMsg {
   type: "refresh";
+  /** Echoed in ack, even if the connection changes tabs before the round finishes. */
+  requestId?: number;
 }
 
 export type ClientMsg = SubscribeMsg | RefreshMsg;
 
 export interface HelloMsg {
   type: "hello";
+  subscriptionId?: number;
   /** Server build id — a mismatch is the deploy signal, same contract the
    *  old 60s poll carried. */
   build: string;
@@ -132,6 +136,7 @@ export interface UpdateMsg<T extends TopicId = TopicId> {
 /** The forced round behind a client "refresh" finished. */
 export interface AckMsg {
   type: "ack";
+  requestId?: number;
 }
 
 /** Edge-triggered lock transition, zero payload beyond the flag: unlock

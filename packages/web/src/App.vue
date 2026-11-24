@@ -1,49 +1,39 @@
 <script setup vapor lang="ts">
 import { computed, ref, watch } from "vue";
-import type { PanelState, TabId } from "@mira-panel/shared";
-import { useTodayActions } from "./composables/useTodayActions";
+import { RouterView } from "vue-router";
+import type { Bootstrap } from "./app";
+import { providePanel } from "./panel";
 import PinPad from "./components/PinPad.vue";
 import PanelLayout from "./components/PanelLayout.vue";
 import ClockDetail from "./components/clock/ClockDetail.vue";
-import GlmDetail from "./components/glm/GlmDetail.vue";
 import UsageDetailsDialog from "./components/glm/UsageDetailsDialog.vue";
-import type { UsageDetailKind } from "./components/glm/usageDetails.ts";
-import TodayDetail from "./components/TodayDetail.vue";
-import { useClock } from "./composables/useClock";
-import { useLock } from "./composables/useLock";
-import { usePanelState } from "./composables/usePanelState";
 
-const props = defineProps<{
-  tab: TabId;
-  initial: PanelState;
-  locked: boolean;
-  /** SSR flag: locking is refused (flash, not lock) without a configured PIN. */
-  pinConfigured: boolean;
-}>();
-
-const { clockNow } = useClock(props.initial.now);
-const { locked, lock, unlock, rememberTab, consumeTab } = useLock(props.locked);
-// Remote transitions (another client, lease expiry, reconnect hello) land in
-// the same reactive flag the local buttons flip — one watch owns the effects.
-const { state, refreshNotice, connectionNotice, refresh } = usePanelState(
-  props.initial,
-  props.tab,
-  (v) => {
-    locked.value = v;
-  },
-);
+const props = defineProps<{ takeBootstrap: () => Bootstrap }>();
+const {
+  tab,
+  state,
+  locked,
+  lock,
+  unlock,
+  pinConfigured,
+  refresh,
+  refreshNotice,
+  connectionNotice,
+  taskNotice,
+  displayNow,
+  usageDetail,
+  hasTopic,
+} = providePanel(props.takeBootstrap());
 const panelNotice = ref<string | null>(null);
-const displayNow = computed(() => Math.max(clockNow.value, state.value.now));
-const { blocked, taskNotice, onTaskAction, onReview, onSchedule } = useTodayActions(
-  () => locked.value || connectionNotice.value !== null,
-);
 const railNotice = computed(
   () =>
     panelNotice.value ??
     connectionNotice.value ??
     taskNotice.value ??
     refreshNotice.value ??
-    (props.tab === "today" && !state.value.today.ok ? state.value.today.error : null),
+    (tab.value === "today" && hasTopic("today:full") && !state.value.today.ok
+      ? state.value.today.error
+      : null),
 );
 const pinNotice = ref<string | null>(null);
 const pinPad = ref(false);
@@ -53,26 +43,11 @@ function closePinPad(): void {
   pinNotice.value = null;
 }
 
-const usageDetail = ref<UsageDetailKind | null>(null);
-function showUsageDetail(kind: UsageDetailKind): void {
-  if (!locked.value) usageDetail.value = kind;
-}
-
-// Every lock transition, whatever its origin, funnels through here: locking
-// remembers the data tab we leave and collapses to the clock page; unlocking
-// pulls fresh data immediately (upstream floors make that cheap) and returns
-// to the remembered tab when there is one.
-watch(locked, (v) => {
-  if (v) {
-    usageDetail.value = null;
-    rememberTab();
-    if (props.tab !== "clock") location.assign("/");
-  } else {
-    closePinPad();
-    refresh(true);
-    const back = consumeTab();
-    if (back && back !== location.pathname) location.assign(back);
-  }
+watch(locked, (value) => {
+  if (!value) closePinPad();
+});
+watch(tab, () => {
+  panelNotice.value = null;
 });
 
 // While locked, data refresh is silently ignored — the unlock pad and the
@@ -99,7 +74,7 @@ function onToggleLock(): void {
     return;
   }
   // Locking without a configured PIN would lock the panel out of reach.
-  if (!props.pinConfigured) {
+  if (!pinConfigured) {
     panelNotice.value = "未配置解锁 PIN";
     return;
   }
@@ -141,28 +116,8 @@ async function onPinSubmit(pin: string): Promise<void> {
     @reload-page="reloadPage"
     @toggle-lock="onToggleLock"
   >
-    <ClockDetail v-if="tab === 'clock'" :clock-now="displayNow" :focus="state.focus" />
-    <GlmDetail
-      v-else-if="tab === 'glm'"
-      :glm="state.glm"
-      :codex="state.codex"
-      :now="state.now"
-      :deepseek="state.deepseek"
-      :tavily="state.tavily"
-      @details="showUsageDetail"
-    />
-    <TodayDetail
-      v-else
-      :today="state.today"
-      :history="state.todayStats"
-      :tracker="state.tracker"
-      :focus="state.focus"
-      :now="displayNow"
-      :blocked="blocked"
-      :task-action="onTaskAction"
-      @review="onReview"
-      @schedule="onSchedule"
-    />
+    <ClockDetail v-if="locked" />
+    <RouterView v-else />
     <template #overlays>
       <PinPad
         v-if="pinPad"

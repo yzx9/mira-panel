@@ -102,15 +102,6 @@ const TOPIC_SOURCE: Record<TopicId, SourceName> = {
   tavily: "tavily",
 };
 
-function privateTodayTopic(topic: TopicId): boolean {
-  return (
-    topic === "today:full" ||
-    topic === "today:stats" ||
-    topic === "today:tracker" ||
-    topic === "today:focus"
-  );
-}
-
 function sourcesOf(topics: Iterable<TopicId>): Set<SourceName> {
   return new Set([...topics].map((t) => TOPIC_SOURCE[t]));
 }
@@ -238,8 +229,7 @@ export interface Hub {
   /** SSR read: cached state when fresher than the interval, else a fetch
    *  (deduped with anything in flight). Never rejects. */
   get(source: SourceName): Promise<AnySourceState>;
-  /** Last cached state without fetching, whatever its age (tab-aware SSR
-   *  embeds last-known deepseek/tavily on tabs that do not declare them). */
+  /** Last cached state without fetching, whatever its age. */
   peek(source: SourceName): AnySourceState | null;
   /** Clear the cache, then fetch now — the write route's completion answer.
    *  Subscribers receive the same push. */
@@ -261,7 +251,7 @@ export function createHub(
     name: SourceName;
     def: SourceDef<unknown>;
     subs: Set<Conn>;
-    timer: ReturnType<typeof setInterval> | undefined;
+    timer: ReturnType<typeof setTimeout> | undefined;
     inflight: Promise<AnySourceState> | undefined;
     last: AnySourceState | undefined;
     /** A confirmed schedule write supersedes any Today poll already in flight. */
@@ -325,7 +315,7 @@ export function createHub(
 
   function sendTopic(conn: Conn, topic: TopicId, state: AnySourceState, now: number): void {
     const locked = lock.isLocked();
-    if (locked && privateTodayTopic(topic)) return;
+    if (locked && !TOPICS_FOR_TAB.clock.includes(topic)) return;
     conn.send({ type: "update", topic, now, data: payloadFor(topic, state, locked) });
   }
 
@@ -475,50 +465,48 @@ export function createHub(
    *  cannot tick through it. */
   function effectiveInterval(run: Run): number {
     const cadence = lock.isLocked() ? run.def.lockedIntervalMs : run.def.intervalMs;
-    return Math.max(cadence, run.def.floorMs ?? 0);
+    return Math.max(cadence, floorOf(run));
   }
 
   function arm(run: Run): void {
-    if (run.name === "today-stats") clearTimeout(run.timer);
-    else clearInterval(run.timer);
+    clearTimeout(run.timer);
     run.timer = undefined;
     if (run.subs.size === 0 || !mayRead(run)) return;
-    if (run.name === "today-stats") {
-      // Anchor the next history scan to the cache fill, not the subscribe time.
-      const delay = run.last
-        ? Math.max(0, run.at + floorOf(run) - Date.now())
-        : effectiveInterval(run);
-      run.timer = setTimeout(() => void readWithinFloor(run).then(() => arm(run)), delay);
-      return;
-    }
-    run.timer = setInterval(() => void tick(run), effectiveInterval(run));
-  }
-
-  function reschedule(sources: Iterable<SourceName>): void {
-    for (const s of sources) arm(runs[s]);
+    // A refresh or resubscribe can fill the cache just before this deadline.
+    // Respect its floor, then anchor the next tick to the actual cache fill.
+    const interval = effectiveInterval(run);
+    const delay = run.last ? Math.max(0, run.at + interval - Date.now()) : interval;
+    const timer = setTimeout(async () => {
+      await readWithinFloor(run);
+      if (run.timer === timer) arm(run); // still scheduled in the same lock gear
+    }, delay);
+    run.timer = timer;
   }
 
   function setTopics(conn: Conn, topics: readonly TopicId[]): void {
     const before = sourcesOf(conn.topics);
     conn.topics = new Set(topics);
     const after = sourcesOf(conn.topics);
+    // Only demand crossing zero changes a timer's lifecycle. A new projection
+    // or another subscriber to the same source keeps its existing deadline.
     for (const s of after) {
       if (before.has(s)) continue;
-      runs[s].subs.add(conn);
+      const run = runs[s];
+      run.subs.add(conn);
+      if (run.subs.size === 1) arm(run);
     }
-    // Reschedule every touched source once, after the membership settled.
-    for (const s of new Set([...before, ...after])) {
-      if (!after.has(s)) runs[s].subs.delete(conn);
+    for (const s of before) {
+      if (after.has(s)) continue;
+      const run = runs[s];
+      run.subs.delete(conn);
+      if (!run.subs.size) arm(run);
     }
-    reschedule([...new Set([...before, ...after])]);
   }
 
   function detach(conn: Conn): void {
     if (!conns.delete(conn)) return;
     clearInterval(conn.ping);
-    const sources = sourcesOf(conn.topics);
-    for (const s of sources) runs[s].subs.delete(conn);
-    reschedule(sources);
+    setTopics(conn, []);
   }
 
   // ---------------------------------------------------------- connections
@@ -601,7 +589,13 @@ export function createHub(
             case "subscribe": {
               noteClientViewportValues(msg.vw, msg.vh, msg.dpr);
               setTopics(conn, TOPICS_FOR_TAB[msg.tab as TabId] ?? []);
-              send({ type: "hello", build, now: Date.now(), locked: lock.isLocked() });
+              send({
+                type: "hello",
+                build,
+                now: Date.now(),
+                locked: lock.isLocked(),
+                ...(Number.isFinite(msg.subscriptionId) && { subscriptionId: msg.subscriptionId }),
+              });
               // Snapshot whatever is cached right now (even stale — the
               // display contract is keep-serving), then let the timer (or a
               // first-ever fetch kicked below) deliver the fresh round.
@@ -613,13 +607,15 @@ export function createHub(
               break;
             }
             case "refresh": {
-              void (async () => {
-                // Floor-gated: within the no-touch window the cache IS the
-                // answer — a burst of refreshes (or unlock/lock cycling)
-                // acks without touching the upstream.
-                await Promise.all([...sourcesOf(conn.topics)].map((s) => readWithinFloor(runs[s])));
-                send({ type: "ack" });
-              })();
+              const { requestId } = msg;
+              const sources = sourcesOf(conn.topics);
+              // Capture the request and its sources before a later subscribe
+              // can replace the topics while these floor-gated reads finish.
+              void Promise.all([...sources].map((s) => readWithinFloor(runs[s]))).then(() => {
+                if (conns.has(conn)) {
+                  send({ type: "ack", ...(Number.isFinite(requestId) && { requestId }) });
+                }
+              });
               break;
             }
             // No default: unknown messages are ignored, not fatal.

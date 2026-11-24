@@ -22,11 +22,7 @@ export interface PageSlots {
   bootstrap: { tab: TabId; state: PanelState; locked: boolean; pinConfigured: boolean };
 }
 
-export function tabTitle(tab: TabId): string {
-  if (tab === "today") return "Mira Monitor · 今天";
-  if (tab === "glm") return "Mira Monitor · LLM 用量";
-  return "Mira Monitor · 时钟";
-}
+export { tabTitle } from "@mira-panel/shared";
 
 /** Replace the markers. Each replacement goes through a function so `$`
  *  sequences in the content can never be read as replace patterns. The

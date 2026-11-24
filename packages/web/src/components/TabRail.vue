@@ -2,6 +2,7 @@
 // Rail previews are a glance, not a second dashboard. The LLM entry keeps
 // its two used percentages side by side; missing pools stay "—", never 0%.
 import { computed } from "vue";
+import RailLink from "./RailLink.vue";
 import {
   fmtMonthDay,
   fmtTime,
@@ -9,10 +10,9 @@ import {
   activeFocusReadout,
   focusReviewMinutes,
 } from "@mira-panel/shared";
-import type { CodexState, FocusState, GlmState, TabId, TodayState } from "@mira-panel/shared";
+import type { CodexState, FocusState, GlmState, TodayState } from "@mira-panel/shared";
 
 const props = defineProps<{
-  tab: TabId;
   glm: GlmState;
   codex: CodexState;
   today: TodayState;
@@ -25,12 +25,6 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{ "refresh-data": []; "reload-page": []; "toggle-lock": [] }>();
-
-function guard(e: MouseEvent, target: TabId): void {
-  // Deliberately silent: a locked panel ignores taps on the data tabs — no
-  // hint, no toast. The lock only ever speaks through the rail toggle.
-  if (props.locked && target !== "clock") e.preventDefault();
-}
 
 const clockPreview = computed(() => fmtTime(new Date(props.clockNow)));
 const clockSub = computed(
@@ -60,17 +54,12 @@ const focusPreview = computed(() => {
 <template>
   <div class="rail">
     <nav aria-label="面板页面">
-      <a class="tab" :aria-current="tab === 'clock' ? 'page' : undefined" href="/">
+      <RailLink tab="clock" :locked="locked">
         <span class="tab-label">时钟</span>
         <span class="tab-preview">{{ clockPreview }}</span>
         <span class="tab-sub">{{ clockSub }}</span>
-      </a>
-      <a
-        class="tab"
-        :aria-current="tab === 'today' ? 'page' : undefined"
-        href="/today"
-        @click="guard($event, 'today')"
-      >
+      </RailLink>
+      <RailLink tab="today" :locked="locked">
         <span class="tab-label">今天</span>
         <span class="today-preview">
           <span class="today-preview-count">
@@ -84,13 +73,8 @@ const focusPreview = computed(() => {
             <span class="tab-sub">{{ focusPreview.label }}</span>
           </span>
         </span>
-      </a>
-      <a
-        class="tab"
-        :aria-current="tab === 'glm' ? 'page' : undefined"
-        href="/glm"
-        @click="guard($event, 'glm')"
-      >
+      </RailLink>
+      <RailLink tab="glm" :locked="locked">
         <span class="tab-label">LLM 用量</span>
         <span class="llm-preview">
           <span v-for="quota in quotaPreviews" :key="quota.name" class="llm-preview-column">
@@ -105,7 +89,7 @@ const focusPreview = computed(() => {
             <span v-if="quota.stale" class="llm-preview-status">数据过期</span>
           </span>
         </span>
-      </a>
+      </RailLink>
     </nav>
     <div class="rail-footer">
       <p class="rail-notice" role="status">{{ notice }}</p>

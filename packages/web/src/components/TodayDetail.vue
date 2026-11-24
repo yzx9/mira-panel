@@ -1,41 +1,33 @@
 <script setup vapor lang="ts">
-import type { FocusState, TodayState, TodayStatsState, TrackerState } from "@mira-panel/shared";
-import type { TodayTaskAction } from "../taskAction.ts";
+import { usePanel } from "../panel";
+import PendingCard from "./PendingCard.vue";
 import TodayFocusCard from "./today/TodayFocusCard.vue";
 import TodayTaskList from "./today/TodayTaskList.vue";
 
-defineProps<{
-  today: TodayState;
-  history: TodayStatsState | null;
-  tracker: TrackerState;
-  focus: FocusState;
-  now: number;
-  blocked: boolean;
-  taskAction: TodayTaskAction;
-}>();
-const emit = defineEmits<{
-  review: [startedAt: number, decision: "credit" | "ignore"];
-  schedule: [kind: "snooze" | "clear-time", id: string, scheduledAt: number];
-}>();
+const { state, displayNow, hasTopic, blocked, onTaskAction, onReview, onSchedule } = usePanel();
 </script>
 
 <template>
   <TodayFocusCard
-    :today="today"
-    :tracker="tracker"
-    :focus="focus"
-    :now="now"
+    v-if="hasTopic('today:focus') && hasTopic('today:tracker')"
+    :today="state.today"
+    :tracker="state.tracker"
+    :focus="state.focus"
+    :now="displayNow"
     :blocked="blocked"
-    :task-action="taskAction"
-    @review="(startedAt, decision) => emit('review', startedAt, decision)"
-    @schedule="(kind, id, scheduledAt) => emit('schedule', kind, id, scheduledAt)"
+    :task-action="onTaskAction"
+    @review="onReview"
+    @schedule="onSchedule"
   />
+  <PendingCard v-else class="wide focus-card" title="番茄钟" />
   <TodayTaskList
-    :today="today"
-    :history="history"
-    :tracker="tracker"
-    :now="now"
+    v-if="hasTopic('today:full')"
+    :today="state.today"
+    :history="state.todayStats"
+    :tracker="state.tracker"
+    :now="displayNow"
     :blocked="blocked"
-    :task-action="taskAction"
+    :task-action="onTaskAction"
   />
+  <PendingCard v-else class="wide today-list" title="今日待办" />
 </template>

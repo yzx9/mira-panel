@@ -7,25 +7,27 @@ import type { GlmState } from "@mira-panel/shared";
 import Bar from "../Bar.vue";
 import type { UsageDetailKind } from "./usageDetails.ts";
 
-defineProps<{ glm: GlmState; now: number }>();
+defineProps<{ glm: GlmState; now: number; waitingQuota: boolean; waitingUsage: boolean }>();
 const emit = defineEmits<{ details: [kind: UsageDetailKind] }>();
 </script>
 
 <template>
   <section class="card wide llm-card">
     <div class="source-heading">
-      <h2>GLM 用量<span v-if="glm.stale" class="tag">额度过期</span></h2>
-      <span class="source-meta glm-quota-updated">额度更新于 {{ glm.fetchedAt }}</span>
+      <h2>GLM 用量<span v-if="!waitingQuota && glm.stale" class="tag">额度过期</span></h2>
+      <span class="source-meta glm-quota-updated">{{
+        waitingQuota ? "正在加载…" : `额度更新于 ${glm.fetchedAt}`
+      }}</span>
     </div>
 
     <div class="hero-row">
-      <div v-if="glm.fiveHour" class="hero-num">
+      <div v-if="glm.fiveHour && !waitingQuota" class="hero-num">
         <span>{{ glm.fiveHour.pct }}</span
         ><span class="pct">%</span>
         <span class="hero-cap">5 小时已用</span>
       </div>
-      <div v-else class="empty">5 小时额度暂不可用</div>
-      <div class="hero-side llm-reset">
+      <div v-else class="empty">{{ waitingQuota ? "正在加载…" : "5 小时额度暂不可用" }}</div>
+      <div v-if="!waitingQuota" class="hero-side llm-reset">
         <div v-if="glm.fiveHour" class="kv strong">
           {{ resetInText(glm.fiveHour.resetMs, now) }}
         </div>
@@ -37,7 +39,7 @@ const emit = defineEmits<{ details: [kind: UsageDetailKind] }>();
         </div>
       </div>
     </div>
-    <Bar v-if="glm.fiveHour" :pct="glm.fiveHour.pct" />
+    <Bar v-if="!waitingQuota && glm.fiveHour" :pct="glm.fiveHour.pct" />
 
     <div class="duo-strip">
       <div class="duo-cell">
@@ -57,8 +59,8 @@ const emit = defineEmits<{ details: [kind: UsageDetailKind] }>();
         </div>
         <div class="duo-num">{{ glm.usage ? fmtTokens(glm.usage.tokens) : "—" }}</div>
         <div class="source-meta glm-usage-updated">
-          <template v-if="glm.usageHealth.stale">⚠ 数据过期 ・ </template>更新于
-          {{ glm.usageHealth.fetchedAt }}
+          <template v-if="glm.usageHealth.stale">⚠ 数据过期 ・ </template
+          >{{ waitingUsage ? "正在加载…" : `更新于 ${glm.usageHealth.fetchedAt}` }}
         </div>
       </div>
       <div class="duo-cell">

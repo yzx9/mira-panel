@@ -166,6 +166,108 @@ test("subscribe answers hello, then pushes the declared topics only", async () =
   handle.close();
 });
 
+test("resubscribing replaces topics without postponing a shared source's tick", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+  let quotaReads = 0;
+  let usageReads = 0;
+  const hub = createHub(
+    "b1",
+    defs(
+      { fetches: 0 },
+      {
+        "glm-quota": () => ({ fiveHour: { pct: ++quotaReads } }),
+        "glm-usage": () => {
+          usageReads++;
+          return null;
+        },
+      },
+      100,
+    ),
+  );
+  const conn = fakeConn();
+  const handle = subscribe(conn, hub, "glm");
+  t.after(handle.close);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal("subscriptionId" in conn.sent[0]!, false);
+  t.mock.timers.tick(50);
+  handle.message('{"type":"subscribe","tab":"glm","subscriptionId":0}');
+  assert.equal(conn.sent.findLast((m) => m.type === "hello")?.subscriptionId, 0);
+  t.mock.timers.tick(40);
+  conn.sent.length = 0;
+  handle.message('{"type":"subscribe","tab":"clock","subscriptionId":1}');
+  assert.deepEqual(conn.sent[0], {
+    type: "hello",
+    build: "b1",
+    now: Date.now(),
+    locked: false,
+    subscriptionId: 1,
+  });
+  const clockTopics = ["codex:rail", "glm:rail", "today:counts", "today:focus-rail"];
+  assert.deepEqual(
+    updatesOf(conn)
+      .map((m) => m.topic)
+      .sort(),
+    clockTopics,
+  );
+  assert.equal(quotaReads, 1, "switching projection serves the cache");
+  conn.sent.length = 0;
+  t.mock.timers.tick(10);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(quotaReads, 2, "the original deadline survives both subscribes");
+  assert.equal(usageReads, 1, "the removed source stops polling");
+  assert.deepEqual(
+    updatesOf(conn)
+      .map((m) => m.topic)
+      .sort(),
+    clockTopics,
+  );
+});
+
+test("a retained timer respects a resubscribe's recent cache fill", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+  let reads = 0;
+  const made = defs({ fetches: 0 }, { today: () => ({ count: ++reads }) }, 20, 100);
+  made.today.floorMs = 50;
+  const hub = createHub("b1", made, fakeLock(true));
+  const conn = fakeConn();
+  const handle = subscribe(conn, hub, "clock");
+  t.after(handle.close);
+  await hub.get("today");
+  t.mock.timers.tick(75);
+  handle.message('{"type":"subscribe","tab":"today","subscriptionId":2}');
+  await hub.get("today");
+  assert.equal(reads, 2, "past the floor a resubscribe reads again");
+  t.mock.timers.tick(25);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(reads, 2, "the old deadline must not bypass the floor");
+  assert.ok(!updatesOf(conn).some((m) => m.topic === "today:full"));
+});
+
+test("a refresh finishing after a tab switch acks the old request, not the new one", async (t) => {
+  let release!: (value: unknown) => void;
+  const slowTracker = new Promise((resolve) => {
+    release = resolve;
+  });
+  const hub = createHub("b1", defs({ fetches: 0 }, { tracker: () => slowTracker }, 60_000));
+  const conn = fakeConn();
+  const handle = subscribe(conn, hub, "today");
+  t.after(handle.close);
+  handle.message('{"type":"refresh","requestId":0}');
+  handle.message('{"type":"subscribe","tab":"clock","subscriptionId":1}');
+  conn.sent.length = 0;
+  handle.message('{"type":"refresh","requestId":1}');
+  const acks = () => conn.sent.filter((m) => m.type === "ack");
+  await waitFor(() => acks().length === 1);
+  assert.deepEqual(acks(), [{ type: "ack", requestId: 1 }]);
+  release({ id: "old", title: "Only on Today" });
+  await waitFor(() => acks().length === 2);
+  assert.deepEqual(acks()[1], { type: "ack", requestId: 0 });
+  assert.ok(!updatesOf(conn).some((m) => m.topic === "today:tracker"));
+  handle.message('{"type":"refresh"}');
+  await waitFor(() => acks().length === 3);
+  assert.deepEqual(acks()[2], { type: "ack" });
+});
+
 test("Today history stays private and its first failure observes the floor", async (t) => {
   const lock = fakeLock(true);
   let reads = 0;
@@ -480,6 +582,28 @@ test("observed tracking consumes that reminder through pause and refresh, not a 
   body = { ...timedToday, rows: [{ ...timedTask, scheduledAt: timedTask.scheduledAt! + 60_000 }] };
   await hub.forceRefresh("today");
   assert.equal((await visible())?.reminderSuppressed, undefined);
+});
+
+test("a warm provider detail stays out of the clock bootstrap and locked replays", async (t) => {
+  const lock = fakeLock(false);
+  const balance = { available: true, currency: "CNY", total: 10, granted: 0, toppedUp: 10 };
+  const hub = createHub(
+    "b1",
+    defs({ fetches: 0 }, { deepseek: () => ({ balance }) }, 60_000),
+    lock,
+  );
+  assert.deepEqual((await stateFor(hub, "glm", "b1", lock.isLocked)).deepseek.balance, balance);
+  lock.set(true);
+  assert.equal((await stateFor(hub, "clock", "b1", lock.isLocked)).deepseek.balance, null);
+  const conn = fakeConn();
+  t.after(subscribe(conn, hub, "glm").close);
+  await hub.forceRefresh("deepseek");
+  assert.ok(updatesOf(conn).some((msg) => msg.topic === "today:counts"));
+  assert.ok(
+    !updatesOf(conn).some((msg) =>
+      ["deepseek", "tavily", "glm:usage", "glm:quota", "codex:full"].includes(msg.topic),
+    ),
+  );
 });
 
 test("locked clock receives the live timer but never the review; only unlocked Today gets the title", async (t) => {

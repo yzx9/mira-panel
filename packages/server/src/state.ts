@@ -53,8 +53,7 @@ function codexSlice(tab: TabId, c: AnySourceState): CodexState {
 
 /** Assemble a tab's bootstrap: the sources its topics need are read through
  *  the hub (fresh within the interval, fetched otherwise — deduped with any
- *  in-flight round); the rest embeds the last-known state when there is
- *  one. `now` is stamped after the reads so countdowns are pure functions
+ *  in-flight round); unselected details are never sent. `now` is stamped after the reads so countdowns are pure functions
  *  of (resetMs, now) — hydration-exact by construction. */
 export async function stateFor(
   hub: Hub,
@@ -97,10 +96,7 @@ export async function stateFor(
       s["today-stats"] && !isLocked() ? payloadFor("today:stats", s["today-stats"]) : null,
     tracker: payloadFor("today:tracker", s.tracker ?? NEVER),
     focus: payloadFor(tab === "today" ? "today:focus" : "today:focus-rail", s.focus!, isLocked()),
-    deepseek: payloadFor(
-      "deepseek",
-      s.deepseek ?? hub.peek("deepseek") ?? NEVER,
-    ) as PanelState["deepseek"],
-    tavily: payloadFor("tavily", s.tavily ?? hub.peek("tavily") ?? NEVER) as PanelState["tavily"],
+    deepseek: payloadFor("deepseek", s.deepseek ?? NEVER) as PanelState["deepseek"],
+    tavily: payloadFor("tavily", s.tavily ?? NEVER) as PanelState["tavily"],
   };
 }

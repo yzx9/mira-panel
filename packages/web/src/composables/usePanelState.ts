@@ -1,135 +1,115 @@
-// WebSocket transport, ported from the 60s poll loop — the panel's only
-// steady-state data path since the subscription refactor. On mount the page
-// declares its tab's topics (TOPICS_FOR_TAB); the hub then fetches exactly
-// the upstream sources behind them at each source's own cadence and pushes
-// the projected slices. Vue reactivity walks the tree, so an update simply
-// swaps the affected slice and the DOM (the e-paper) updates where the data
-// changed.
-//
-// Contract kept from the polling version:
-//   - build id change -> full reload (hello carries it; the only reload
-//     trigger left)
-//   - stale data stays visible; connection loss is reported in the rail
-//   - vw/vh/dpr ride along on the subscribe message for the server's
-//     viewport diagnostics
-//   - no timers beyond the transport: countdowns advance when updates carry
-//     a fresher `now` (pings deliberately do not)
-
-import { onMounted, onScopeDispose, ref, shallowRef } from "vue";
+// One socket follows the mounted shell across tabs. A matching hello is the
+// ordered boundary between the old stream and the new subscription's replay.
+import { onMounted, onScopeDispose, ref, shallowReactive, watch, type Ref } from "vue";
 import {
   RECONNECT_MAX_MS,
   RECONNECT_MIN_MS,
+  TOPICS_FOR_TAB,
+  WATCHDOG_MS,
+  type ClientMsg,
   type PanelState,
   type ServerMsg,
   type TabId,
-  type TopicPayloadMap,
-  type UpdateMsg,
-  WATCHDOG_MS,
+  type TopicId,
 } from "@mira-panel/shared";
+import { usePanelCache } from "./panelCache.ts";
 
-/** Merge one topic payload into the state, copy-on-write so every mutation
- *  swaps a slice reference — concurrent updates on different topics never
- *  mask each other. Partial topics (rail, counts) patch their fields and
- *  leave the rest of the slice exactly as the bootstrap embedded it. */
-function applyUpdate(s: PanelState, msg: UpdateMsg): PanelState {
-  const { topic, now } = msg;
-  // Every payload re-report its slice's Health fields, so each merge stamps
-  // them onto the destination slice alongside the data it carries.
-  const health = (x: { ok: boolean; stale: boolean; error: string | null; fetchedAt: string }) => ({
-    ok: x.ok,
-    stale: x.stale,
-    error: x.error,
-    fetchedAt: x.fetchedAt,
-  });
-  switch (topic) {
-    case "glm:rail": {
-      const p = msg.data as TopicPayloadMap["glm:rail"];
-      return { ...s, now, glm: { ...s.glm, ...health(p), fiveHour: p.fiveHour } };
-    }
-    case "glm:quota": {
-      const p = msg.data as TopicPayloadMap["glm:quota"];
-      return {
-        ...s,
-        now,
-        glm: { ...s.glm, ...health(p), fiveHour: p.fiveHour, weekly: p.weekly, mcp: p.mcp },
-      };
-    }
-    case "glm:usage": {
-      const p = msg.data as TopicPayloadMap["glm:usage"];
-      return { ...s, now, glm: { ...s.glm, usageHealth: health(p), usage: p.usage } };
-    }
-    case "codex:rail": {
-      const p = msg.data as TopicPayloadMap["codex:rail"];
-      return { ...s, now, codex: { ...s.codex, ...health(p), secondary: p.secondary } };
-    }
-    case "codex:full": {
-      const p = msg.data as TopicPayloadMap["codex:full"];
-      return { ...s, now, codex: { ...p } };
-    }
-    case "today:counts":
-      return { ...s, now, today: { ...s.today, ...(msg.data as TopicPayloadMap["today:counts"]) } };
-    case "today:full":
-      return { ...s, now, today: msg.data as TopicPayloadMap["today:full"] };
-    case "today:stats":
-      return { ...s, now, todayStats: msg.data as TopicPayloadMap["today:stats"] };
-    case "today:tracker":
-      return { ...s, now, tracker: msg.data as TopicPayloadMap["today:tracker"] };
-    case "today:focus":
-    case "today:focus-rail":
-      return { ...s, now, focus: msg.data as TopicPayloadMap[typeof topic] };
-    case "deepseek": {
-      const p = msg.data as TopicPayloadMap["deepseek"];
-      return { ...s, now, deepseek: { ...p } };
-    }
-    case "tavily": {
-      const p = msg.data as TopicPayloadMap["tavily"];
-      return { ...s, now, tavily: { ...p } };
-    }
-  }
-}
-
-export function usePanelState(initial: PanelState, tab: TabId, onLocked?: (v: boolean) => void) {
-  const state = shallowRef<PanelState>(initial);
-  // Both are null on the server and first client render, so hydration agrees.
+export function usePanelState(
+  initial: PanelState,
+  tab: Readonly<Ref<TabId>>,
+  locked: Ref<boolean>,
+) {
+  const hidden = ref(false);
+  const { state, hasTopic, apply, purge } = usePanelCache(initial, tab, locked, hidden);
+  const effectiveTab = (): TabId => (locked.value ? "clock" : tab.value);
+  let desired = effectiveTab();
+  // The initial document is itself an authoritative replay. This exception
+  // lasts only until the first navigation, disconnect, or lock transition.
+  const current = shallowReactive(new Set(TOPICS_FOR_TAB[desired].filter(hasTopic)));
+  const currentTopic = (topic: TopicId): boolean => hasTopic(topic) && current.has(topic);
+  const connected = ref(false);
+  const lockConfirmed = ref(false);
   const connectionNotice = ref<string | null>(null);
   const refreshNotice = ref<string | null>(null);
-  // Set by refresh(true), consumed by the ack that ends the forced round.
-  let pendingManual = false;
 
-  let ws: WebSocket | undefined;
-  let attempts = 0; // reconnect ladder position, reset on a successful open
+  let socket: WebSocket | undefined;
+  let subscriptionId = 0;
+  let receivedHello = false;
+  let nextRequestId = 0;
+  let pendingManual: number | undefined;
+  let attempts = 0;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let watchdog: ReturnType<typeof setInterval> | undefined;
   let lastMessageAt = 0;
   let disposed = false;
+  let reloading = false;
 
-  function activeStale(s: PanelState): boolean {
-    if (
+  function invalidate(): void {
+    receivedHello = false;
+    clearReadiness();
+  }
+
+  function clearReadiness(): void {
+    current.clear();
+    pendingManual = undefined;
+    refreshNotice.value = null;
+  }
+
+  function send(msg: ClientMsg): void {
+    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(msg));
+  }
+
+  function subscribe(): void {
+    if (!connected.value || reloading) return;
+    send({
+      type: "subscribe",
+      tab: desired,
+      subscriptionId: ++subscriptionId,
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+      dpr: window.devicePixelRatio || 1,
+    });
+  }
+
+  watch(
+    [locked, tab],
+    ([level, route], [oldLevel, oldRoute]) => {
+      const target = effectiveTab();
+      if (level === oldLevel && target === desired) return;
+      if (level !== oldLevel) {
+        if (level) purge();
+        if (target === desired && receivedHello) {
+          // An acknowledged clock stream has no private topics. Keep its
+          // timer live across lock edges; the return trip selects its own tab.
+          clearReadiness();
+          return;
+        }
+        lockConfirmed.value = false;
+        hidden.value = true;
+      } else if (
+        route !== oldRoute &&
+        (!lockConfirmed.value || !socket || socket.readyState !== WebSocket.OPEN)
+      ) {
+        // A disconnected active page may keep its stale snapshot. Navigating
+        // elsewhere must not newly disclose cached details on an unknown lease.
+        hidden.value = true;
+      }
+      desired = target;
+      invalidate();
+      subscribe();
+    },
+    { flush: "sync" },
+  );
+
+  function activeStale(): boolean {
+    const s = state.value;
+    return (
       s.glm.stale ||
       s.codex.stale ||
       s.today.stale ||
-      (tab === "today" && (s.tracker.stale || s.todayStats?.stale))
-    )
-      return true;
-    return tab === "glm" && (s.glm.usageHealth.stale || s.deepseek.stale || s.tavily.stale);
-  }
-
-  function send(msg: unknown): void {
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
-  }
-
-  function updateLock(locked: boolean): void {
-    const s = state.value;
-    if (locked && (s.focus.review || s.todayStats || s.today.plan)) {
-      const { phase, startedAt, endsAt } = s.focus;
-      state.value = {
-        ...s,
-        focus: { phase, startedAt, endsAt },
-        today: { ...s.today, plan: null },
-        todayStats: null,
-      };
-    }
-    onLocked?.(locked);
+      (desired === "today" && (s.tracker.stale || !!s.todayStats?.stale)) ||
+      (desired === "glm" && (s.glm.usageHealth.stale || s.deepseek.stale || s.tavily.stale))
+    );
   }
 
   function onMessage(raw: MessageEvent): void {
@@ -140,40 +120,49 @@ export function usePanelState(initial: PanelState, tab: TabId, onLocked?: (v: bo
     } catch {
       return;
     }
-    switch (msg.type) {
+    switch (msg?.type) {
       case "hello":
-        if (msg.build && msg.build !== state.value.build) {
+        // A deploy or a lock is never made irrelevant by a later tab click.
+        // Conversely an obsolete *unlock* must not disclose private data.
+        if (msg.build && msg.build !== state.value.build) reloading = true;
+        if (msg.locked) locked.value = true;
+        if (reloading) {
+          hidden.value = true;
+          invalidate();
           location.reload();
           return;
         }
-        // Level sync: transitions missed while offline self-correct here.
-        updateLock(msg.locked);
-        break;
-      case "update":
-        state.value = applyUpdate(state.value, msg);
-        break;
-      case "ack":
-        if (pendingManual) {
-          pendingManual = false;
-          // An upstream floor can make this a cache hit, not a new fetch.
-          refreshNotice.value = activeStale(state.value) ? "⚠ 部分数据过期" : "已检查数据";
-        }
+        if (msg.subscriptionId !== subscriptionId) return;
+        locked.value = msg.locked;
+        // A lock transition may have synchronously requested another tab.
+        if (msg.subscriptionId !== subscriptionId) return;
+        receivedHello = true;
+        lockConfirmed.value = true;
+        hidden.value = false;
+        connectionNotice.value = null;
         break;
       case "locked":
-        // Edge-triggered remote transition (another client, or the lease
-        // expiring) — the caller routes it into the same reactive flag the
-        // local buttons use, so every side effect lives in one watch.
-        updateLock(msg.locked);
+        locked.value = msg.locked;
+        break;
+      case "update":
+        if (!receivedHello || !TOPICS_FOR_TAB[desired].includes(msg.topic)) return;
+        apply(msg);
+        if (!locked.value) current.add(msg.topic);
+        break;
+      case "ack":
+        if (receivedHello && pendingManual !== undefined && msg.requestId === pendingManual) {
+          pendingManual = undefined;
+          refreshNotice.value = activeStale() ? "⚠ 部分数据过期" : "已检查数据";
+        }
         break;
       case "ping":
-        break; // keepalive only — receiving it already fed the watchdog
+        break;
     }
   }
 
   function scheduleReconnect(): void {
-    if (disposed || retryTimer) return;
-    const delay = Math.min(RECONNECT_MIN_MS * 2 ** attempts, RECONNECT_MAX_MS);
-    attempts += 1;
+    if (disposed || reloading || retryTimer) return;
+    const delay = Math.min(RECONNECT_MIN_MS * 2 ** attempts++, RECONNECT_MAX_MS);
     retryTimer = setTimeout(() => {
       retryTimer = undefined;
       connect();
@@ -181,88 +170,80 @@ export function usePanelState(initial: PanelState, tab: TabId, onLocked?: (v: bo
   }
 
   function connect(): void {
-    if (disposed) return;
-    const url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
-    ws = new WebSocket(url);
+    if (disposed || reloading || socket) return;
+    const ws = new WebSocket(
+      `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`,
+    );
+    socket = ws;
+    lastMessageAt = Date.now();
+    const live = () => !disposed && !reloading && socket === ws;
     ws.onopen = () => {
+      if (!live()) return;
+      connected.value = true;
       attempts = 0;
-      connectionNotice.value = null;
-      send({
-        type: "subscribe",
-        tab,
-        vw: window.innerWidth,
-        vh: window.innerHeight,
-        dpr: window.devicePixelRatio || 1,
-      });
+      subscribe();
     };
-    ws.onmessage = onMessage;
+    ws.onmessage = (event) => {
+      if (live()) onMessage(event);
+    };
     ws.onclose = () => {
-      if (disposed) return;
-      // Keep serving the last good numbers; only the health slot complains.
-      // No HTTP fallback by design — the socket is the panel's single
-      // transport, and the ladder above keeps trying until it comes back.
+      if (!live()) return;
+      socket = undefined;
+      connected.value = false;
+      lockConfirmed.value = false;
+      invalidate();
       connectionNotice.value = "⚠ 连接断开";
-      pendingManual = false;
-      refreshNotice.value = null;
       scheduleReconnect();
     };
     ws.onerror = () => {
-      try {
-        ws?.close();
-      } catch {
-        // close() already ran — onclose owns the reconnect
-      }
+      if (live()) ws.close();
     };
   }
 
   function refresh(manual: boolean): void {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (
+      !connected.value ||
+      !socket ||
+      socket.readyState !== WebSocket.OPEN ||
+      locked.value ||
+      reloading
+    )
+      return;
+    const requestId = ++nextRequestId;
     if (manual) {
-      pendingManual = true;
+      pendingManual = requestId;
       refreshNotice.value = null;
     }
-    send({ type: "refresh" });
+    send({ type: "refresh", requestId });
   }
 
-  // The browser knows better than any ladder when the network returns.
   const onOnline = (): void => {
-    if (!retryTimer && ws && ws.readyState !== WebSocket.OPEN) connect();
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+    connect();
   };
-
   onMounted(() => {
     connect();
-    // Half-open detection: pings stop arriving -> close -> reconnect ladder.
-    lastMessageAt = Date.now();
     watchdog = setInterval(() => {
-      if (ws && Date.now() - lastMessageAt > WATCHDOG_MS) {
-        try {
-          ws.close();
-        } catch {
-          // already closing — onclose schedules the retry
-        }
-      }
+      if (socket && Date.now() - lastMessageAt > WATCHDOG_MS) socket.close();
     }, 15_000);
     window.addEventListener("online", onOnline);
   });
-
-  // Unlock cadence is server-side now: the hub stretches every source the
-  // moment the global lock flips (it subscribes to the lock module), so the
-  // client neither declares nor polls the lock — it only RECEIVES the
-  // hello/locked messages above.
-
   onScopeDispose(() => {
     disposed = true;
     clearInterval(watchdog);
     clearTimeout(retryTimer);
-    // The scope also disposes after the SSR pass, where there is no window —
-    // only the transport teardown below is safe there.
     if (typeof window !== "undefined") window.removeEventListener("online", onOnline);
-    try {
-      ws?.close();
-    } catch {
-      // dev HMR unmounts mid-connect; the kiosk never does
-    }
+    socket?.close();
   });
-
-  return { state, connectionNotice, refreshNotice, refresh };
+  return {
+    state,
+    hasTopic,
+    currentTopic,
+    connected,
+    lockConfirmed,
+    connectionNotice,
+    refreshNotice,
+    refresh,
+  };
 }

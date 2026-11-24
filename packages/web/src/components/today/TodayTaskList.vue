@@ -9,6 +9,7 @@ import {
   type TodayTask,
   type TrackerState,
 } from "@mira-panel/shared";
+import { useRecentStarts } from "../../composables/useRecentStarts.ts";
 import type { TodayTaskAction } from "../../taskAction.ts";
 import TodaySummary from "../TodaySummary.vue";
 
@@ -32,8 +33,13 @@ type HeldRow = {
   undoToken?: string;
 };
 const held = shallowReactive(new Map<string, HeldRow>());
+const dayEnd = computed(() => {
+  const end = props.today.plan?.validUntil;
+  return end !== undefined && props.now < end ? end : null;
+});
+const recent = useRecentStarts(() => dayEnd.value);
 const lists = computed(() => {
-  const live = todayLists(rows.value, props.tracker.current, props.now);
+  const live = todayLists(rows.value, props.tracker.current, props.now, recent.ids.value);
   for (const item of [...held.values()].sort((a, b) => a.index - b.index)) {
     const list = live[item.view];
     const existing = list.findIndex((task) => task.id === item.task.id);
@@ -100,6 +106,13 @@ const emptyList = computed(() =>
   props.today.rows === null ? "无法读取待办" : view.value === "main" ? "暂无待办" : "暂无稍后任务",
 );
 const trackingAvailable = computed(() => props.tracker.ok && !props.blocked);
+async function start(id: string): Promise<void> {
+  const end = dayEnd.value;
+  if (!(await props.taskAction("start", id))) return;
+  recent.record(id, end);
+  pages.value.main = 1;
+  view.value = "main";
+}
 function turn(delta: number): void {
   pages.value[view.value] = Math.min(Math.max(currentPage.value + delta, 1), total.value);
 }
@@ -157,7 +170,7 @@ function turn(delta: number): void {
                 v-if="tracker.current?.id !== task.id"
                 :disabled="!today.ok || !trackingAvailable"
                 :aria-label="`计时 ${task.title}`"
-                @click="taskAction('start', task.id)"
+                @click="start(task.id)"
               >
                 ▶
               </button>

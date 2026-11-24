@@ -81,6 +81,37 @@ test("main preserves manual order and a carried parent can appear in both lists"
   assert.deepEqual(ids(todayLists(rows, null, now + 1).main), ids(rows));
 });
 
+test("recent starts lift visible branches without reordering Later or the source rows", () => {
+  const rows = [
+    task("untouched", null),
+    task("other", null),
+    task("parent", null),
+    task("sibling", 15, childOf("parent")),
+    task("child", null, childOf("parent")),
+    task("grandchild", null, childOf("child")),
+    task("orphan", null, childOf("missing-parent")),
+    task("later-only", 1),
+  ];
+  const manual = todayLists(rows, null, now);
+  const recent = ["absent", "later-only", "grandchild", "other", "sibling", "grandchild"];
+  const ranked = todayLists(rows, null, now, recent);
+  assert.deepEqual(ids(ranked.main), [
+    "parent",
+    "child",
+    "grandchild",
+    "sibling",
+    "other",
+    "untouched",
+    "orphan",
+  ]);
+  assert.deepEqual(ranked.later, manual.later);
+  assert.deepEqual(todayLists(rows, null, now), manual);
+  assert.deepEqual(ids(todayLists(rows, null, now, ["orphan"]).main), [
+    "orphan",
+    ...ids(manual.main).filter((id) => id !== "orphan"),
+  ]);
+});
+
 test("later sorts by earliest own or immediate child time, then bucket and upstream order", () => {
   const rows = [
     task("scheduled-last", 12, { sourceRank: 9 }),

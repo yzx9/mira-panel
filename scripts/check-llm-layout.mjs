@@ -100,7 +100,7 @@ async function openFixture(
   page.on("console", (msg) => {
     // Expected HTTP errors from mocked writes are asserted in the UI below.
     const expectedWriteError =
-      /\/api\/(unlock|today\/(review|tasks\/[a-zA-Z0-9_-]+\/(done|undo-done|snooze|clear-time)))$/.test(
+      /\/api\/(unlock|today\/(review|tasks\/[a-zA-Z0-9_-]+\/(start|done|undo-done|snooze|clear-time)))$/.test(
         msg.location().url,
       ) && /status of (403|409|502)\b/.test(msg.text());
     if (!expectedWriteError && (msg.type() === "error" || /hydration|mismatch/i.test(msg.text())))
@@ -652,6 +652,100 @@ async function checkNavigation(tasks) {
   assert.deepEqual(f.errors, []);
   await f.context.close();
 }
+async function checkStartRecency(tasks) {
+  const fixture = structuredClone(tasks);
+  const rows = fixture.today.rows;
+  const row = (n) => rows[n - 1];
+  row(9).childIds = [row(10).id];
+  Object.assign(row(10), { depth: 1, parentId: row(9).id });
+  fixture.tracker.current = null;
+  fixture.focus = state.focus;
+  const midnight = now + 6 * 3_600_000; // midnight in the fixture's Asia/Shanghai timezone
+  fixture.today.plan.validUntil = midnight;
+  const { page, context, errors, send, received } = await openFixture(fixture, { tab: "today" });
+  const controls = page.locator(".today-controls");
+  const titles = page.locator(".today-title > span:first-child");
+  async function expectRows(...ids) {
+    await titles.nth(ids.length - 1).waitFor();
+    await page.waitForFunction(
+      (title) => document.querySelector(".today-title > span:first-child")?.textContent === title,
+      row(ids[0]).title,
+    );
+    assert.deepEqual(
+      await titles.allTextContents(),
+      ids.map((n) => row(n).title),
+    );
+  }
+  const start = (n) => page.getByRole("button", { name: `计时 ${row(n).title}`, exact: true });
+  const mockStart = (n, handler) =>
+    page.route(`**/api/today/tasks/${row(n).id}/start`, (route) => {
+      assert.equal(route.request().method(), "POST");
+      assert.equal(route.request().headers()["x-panel-write"], "1");
+      return handler(route);
+    });
+  const tracker = (n) =>
+    send({
+      type: "update",
+      topic: "today:tracker",
+      now,
+      data: { ...fixture.tracker, current: n ? { id: row(n).id, title: row(n).title } : null },
+    });
+  await controls.getByRole("button", { name: "下一页" }).click();
+  await expectRows(9, 10, 11);
+  await mockStart(11, (route) => route.fulfill({ status: 502, json: { result: "unavailable" } }));
+  await start(11).click();
+  await page.getByText("操作失败，请检查 SP", { exact: true }).waitFor();
+  await assertPager(controls, false, true);
+  await expectRows(9, 10, 11);
+
+  // The tracker may announce the task before the HTTP result. The update alone
+  // must not yank the operator off page two or promote an unconfirmed start.
+  const ack = Promise.withResolvers();
+  await mockStart(10, async (route) => {
+    tracker(10);
+    await ack.promise;
+    await route.fulfill({ json: { result: "ok" } });
+  });
+  await start(10).click();
+  await page.locator(".today-list").getByText("计时中", { exact: true }).waitFor();
+  await assertPager(controls, false, true);
+  await expectRows(9, 10, 11);
+  ack.resolve();
+  await expectRows(9, 10, 1, 2, 3, 4, 5, 6);
+  await assertPager(controls, true, false);
+
+  await screenshot(page, "today-start-from-page-two");
+  // Task 5 also appears in Later because its child has a scheduled time.
+  await controls.getByRole("button", { name: "稍后", exact: true }).click();
+  await mockStart(5, (route) => route.fulfill({ json: { result: "ok" } }));
+  await start(5).click();
+  await expectRows(5, 6, 9, 10, 1, 2, 3, 4);
+  assert.equal(
+    await controls.getByRole("button", { name: "待办" }).getAttribute("aria-pressed"),
+    "true",
+  );
+  // The bootstrap still contains the original SP order and an idle tracker.
+  await page.reload();
+  await received("subscribe", 1);
+  await expectRows(5, 6, 9, 10, 1, 2, 3, 4);
+  // An expired snapshot must stop applying yesterday's ranks, even before a
+  // fresh daily plan arrives. Its first valid replacement must not revive them.
+  send({ type: "update", topic: "today:full", now: midnight, data: fixture.today });
+  await expectRows(1, 2, 3, 4, 5, 6, 7, 8);
+  send({
+    type: "update",
+    topic: "today:full",
+    now: midnight,
+    data: {
+      ...fixture.today,
+      plan: { ...fixture.today.plan, validUntil: midnight + 86_400_000, scheduled: 17 },
+    },
+  });
+  await page.locator('[data-metric="remaining"]').getByText(/17/).waitFor();
+  await expectRows(1, 2, 3, 4, 5, 6, 7, 8);
+  assert.deepEqual(errors, []);
+  await context.close();
+}
 try {
   const { context, page, errors, send } = await openFixture(state);
   assert.equal(await page.title(), "Mira Monitor · LLM 用量");
@@ -943,6 +1037,7 @@ try {
   tasks.tracker.current = { id: "task-3", title: "示例任务 3" };
   tasks.focus = { phase: "work", startedAt: now - 12 * 60_000, endsAt: now + 13 * 60_000 };
   await checkSsrRoutes(tasks);
+  await checkStartRecency(tasks);
   await checkNavigation(tasks);
   const noJsToday = await openFixture(tasks, { tab: "today", js: false });
   assert.equal(TODAY_PAGE_ROWS, 8);

@@ -86,8 +86,42 @@ export function focusReviewMinutes({ startedAt, endedAt }: NonNullable<FocusStat
   return elapsed < 60_000 ? "<1" : String(Math.floor(elapsed / 60_000));
 }
 
-/** Split the unfinished Today projection without changing its membership or manual order. */
-export function todayLists(rows: readonly TodayTask[], current: CurrentTask | null, now: number) {
+// A child's most recent start lifts its whole visible branch. Equal ranks keep SP order.
+function byRecentStart(main: TodayTask[], recent: readonly string[]): TodayTask[] {
+  if (!recent.length) return main;
+  type Branch = { row: TodayTask; rank: number; children: Branch[]; parent?: Branch };
+  const roots: Branch[] = [];
+  const branches = new Map<string, Branch>();
+  for (const row of main) {
+    const parent = row.depth > 0 && row.parentId ? branches.get(row.parentId) : undefined;
+    const branch: Branch = { row, rank: recent.length, children: [], parent };
+    (parent?.children ?? roots).push(branch);
+    branches.set(row.id, branch);
+  }
+  for (const [rank, id] of recent.entries()) {
+    let branch = branches.get(id);
+    while (branch && rank < branch.rank) {
+      branch.rank = rank;
+      branch = branch.parent;
+    }
+  }
+  const sorted: TodayTask[] = [];
+  function append(siblings: Branch[]) {
+    for (const branch of siblings.sort((a, b) => a.rank - b.rank)) {
+      sorted.push(branch.row);
+      append(branch.children);
+    }
+  }
+  append(roots);
+  return sorted;
+}
+
+export function todayLists(
+  rows: readonly TodayTask[],
+  current: CurrentTask | null,
+  now: number,
+  recent: readonly string[] = [],
+) {
   const byId = new Map(rows.map((row) => [row.id, row]));
   const byParent = new Map<string, TodayTask[]>();
   for (const row of rows) {
@@ -162,7 +196,7 @@ export function todayLists(rows: readonly TodayTask[], current: CurrentTask | nu
     }
     for (const child of byParent.get(row.id) ?? []) append(child, 1);
   }
-  return { main, later };
+  return { main: byRecentStart(main, recent), later };
 }
 
 const REMINDER_WINDOW_MS = 10 * 60_000;

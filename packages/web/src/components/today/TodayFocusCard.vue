@@ -21,6 +21,7 @@ const props = defineProps<{
   taskAction: TodayTaskAction;
 }>();
 const emit = defineEmits<{
+  start: [id: string];
   review: [startedAt: number, decision: "credit" | "ignore"];
   schedule: [kind: "snooze" | "clear-time", id: string, scheduledAt: number];
 }>();
@@ -113,6 +114,13 @@ function updateSchedule(kind: "snooze" | "clear-time"): void {
         </template>
       </div>
       <div v-if="reminder" class="focus-reminder-actions">
+        <button
+          type="button"
+          :disabled="!trackingAvailable"
+          @click="emit('start', reminder.task.id)"
+        >
+          立刻开始
+        </button>
         <button type="button" :disabled="blocked" @click="updateSchedule('snooze')">
           推迟 15 分钟
         </button>

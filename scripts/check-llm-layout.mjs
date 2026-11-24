@@ -1136,7 +1136,7 @@ try {
   await screenshot(todayPage.page, "today-no-reminder");
   todayPage.send({ type: "update", topic: "today:focus", now: now + 60_000, data: tasks.focus });
   await todayPage.page.getByText("即将开始", { exact: true }).waitFor();
-  assert.equal(await hero.getByRole("button").count(), 3);
+  assert.equal(await hero.getByRole("button").count(), 4);
   await assertFits(todayPage.page);
   assert.deepEqual(await first.boundingBox(), before);
   assert.equal((await hero.boundingBox()).height, 500);
@@ -1433,6 +1433,7 @@ try {
   for (const id of ["remaining", "logged", "estimate"])
     assert.match(await plannerFooter.locator(`[data-metric="${id}"]`).innerText(), /—/);
   const reminder = plannerPage.locator(".focus-reminder-copy");
+  const startNow = plannerPage.getByRole("button", { name: "立刻开始", exact: true });
   const snooze = plannerPage.getByRole("button", { name: "推迟 15 分钟", exact: true });
   const clearTime = plannerPage.getByRole("button", { name: "取消时间", exact: true });
   const nextMain = plannerPage.locator(".today-list tbody tr").first();
@@ -1503,6 +1504,7 @@ try {
   await plannerPage.getByText("计划时间已更改，请核对 SP", { exact: true }).waitFor();
   assert.match(await reminder.innerText(), /18:11 预约 1/);
   await snooze.click();
+  assert.ok(await startNow.isDisabled());
   assert.ok(await snooze.isDisabled());
   assert.ok(await clearTime.isDisabled());
   assert.match(await reminder.innerText(), /18:11 预约 1/);
@@ -1553,6 +1555,38 @@ try {
   await assertPager(plannerControls, true, false);
   assert.equal(await nextMain.locator(".today-when").innerText(), "18:27");
   await assertFits(plannerPage);
+
+  let startAttempts = 0;
+  await plannerPage.route("**/api/today/tasks/ahead-1/start", async (route) => {
+    assert.equal(route.request().method(), "POST");
+    assert.equal(route.request().headers()["x-panel-write"], "1");
+    if (++startAttempts === 1) {
+      await route.fulfill({ status: 409, json: { result: "busy" } });
+      return;
+    }
+    planner.send({
+      type: "update",
+      topic: "today:tracker",
+      now: resumedAt,
+      data: { ...health, current: { id: "ahead-1", title: futureRows[0].title } },
+    });
+    await route.fulfill({ json: { result: "ok" } });
+  });
+  await startNow.click();
+  await plannerPage.getByText("另一操作正在处理", { exact: true }).waitFor();
+  assert.equal(await later.getAttribute("aria-pressed"), "true");
+  assert.match(await reminder.innerText(), /18:27 预约 1/);
+  await startNow.click();
+  await nextMain.getByText("计时中", { exact: true }).waitFor();
+  assert.match(await nextMain.innerText(), /预约 1 /);
+  assert.equal(await todo.getAttribute("aria-pressed"), "true");
+  await assertPager(plannerControls, true, false);
+  assert.doesNotMatch(await reminder.innerText(), /18:27 预约 1/);
+  // This fixture lacks a workday boundary: promote now, but do not persist the order.
+  assert.equal(
+    await plannerPage.evaluate(() => localStorage.getItem("mira-panel:today:recent-starts")),
+    null,
+  );
   assert.deepEqual(planner.errors, []);
   await planner.context.close();
 

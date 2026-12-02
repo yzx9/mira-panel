@@ -102,9 +102,14 @@
             # drives the service-control recipes (see justfile).
             packages = with pkgs; [
               nodejs_24
+              lsof
 
               playwright-mcp
             ];
+            # Use the same native observer as the host service, not system Swift with the Nix SDK.
+            env = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+              PANEL_SCREEN_HELPER = "${screenWatchFor pkgs}";
+            };
           };
         }
       );

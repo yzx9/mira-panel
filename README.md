@@ -44,10 +44,10 @@ devShell 提供 `nodejs_24`（原生 type-stripping 跑 `.ts`，无需编译）�
 | `npm test`                  | shared 格式化器 + server 数据层解析 + hub 订阅行为的黄金用例（node:test） |
 | `npm run fmt` / `fmt:check` | oxfmt 全仓格式化 / 校验                                                   |
 
-Linux 主 checkout 的服务进程管理走 `justfile`：`just status`（监听 + 健康检查）、`just restart`（重启）、
-`just deploy`（构建 + 重启，merge 之后用它）、`just logs`。重启逻辑在
-`scripts/restart-service.sh`：按端口找进程 → kill → 从**主 checkout** setsid 拉起新进程
-→ healthz 验证。脚本会在 git worktree 里直接拒绝执行——从 worktree 起的服务在 worktree
+Linux 和 macOS 从源码运行时，主 checkout 的服务进程管理走 `justfile`：`just status`（监听 + 健康检查）、`just restart`（重启）、
+`just deploy`（构建 + 重启，merge 之后用它）、`just logs`。Home Manager 托管的服务仍由 launchd 管理。
+`scripts/restart-service.sh` 用 `lsof` 找到监听端口的进程，只停止同一仓库的面板服务；新 Node PID 持有端口且 `/healthz` 成功才算重启成功。
+脚本会在 git worktree 里直接拒绝重启——从 worktree 起的服务在 worktree
 被删后会变成幽灵进程（2026-10-15 的事故）；要看未合并分支的效果用**预览部署**：
 `just restart force`（等价于 `restart-service.sh --force` / `FORCE=1`；预览自动经
 `PANEL_ENV_FILE` 继承主 checkout 的 `.env`，见「安全」节），合并后记得从

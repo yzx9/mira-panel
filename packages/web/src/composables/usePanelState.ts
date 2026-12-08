@@ -249,23 +249,32 @@ export function usePanelState(
     send({ type: "refresh", requestId });
   }
 
-  const onOnline = (): void => {
+  function retryNow(): void {
     clearTimeout(retryTimer);
     retryTimer = undefined;
     void reconnect();
-  };
+  }
+
+  function refreshData(): void {
+    if (locked.value || reloading) return;
+    if (!socket) return retryNow();
+    if (socket.readyState !== WebSocket.OPEN) return;
+    // Recovery replays the current tab; don't queue an offline refresh.
+    if (!receivedHello) return subscribe();
+    refresh(true);
+  }
   onMounted(() => {
     connect();
     watchdog = setInterval(() => {
       if (socket && Date.now() - lastMessageAt > WATCHDOG_MS) socket.close();
     }, 15_000);
-    window.addEventListener("online", onOnline);
+    window.addEventListener("online", retryNow);
   });
   onScopeDispose(() => {
     disposed = true;
     clearInterval(watchdog);
     clearTimeout(retryTimer);
-    if (typeof window !== "undefined") window.removeEventListener("online", onOnline);
+    if (typeof window !== "undefined") window.removeEventListener("online", retryNow);
     socket?.close();
   });
   return {
@@ -277,5 +286,6 @@ export function usePanelState(
     connectionNotice,
     refreshNotice,
     refresh,
+    refreshData,
   };
 }

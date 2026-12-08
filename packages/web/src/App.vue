@@ -16,7 +16,7 @@ const {
   lock,
   unlock,
   pinConfigured,
-  refresh,
+  refreshData,
   refreshNotice,
   connectionNotice,
   taskNotice,
@@ -56,7 +56,7 @@ function onRefreshData(): void {
   if (locked.value) return;
   panelNotice.value = null;
   taskNotice.value = null;
-  refresh(true);
+  refreshData();
 }
 
 // Deliberately NOT gated on locked: the lease lives on the server and a

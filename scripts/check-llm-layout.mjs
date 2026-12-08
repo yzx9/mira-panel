@@ -514,6 +514,42 @@ async function checkSsrRoutes(tasks, trust) {
 // Drive the wire one frame at a time: navigating never waits for a hello, a
 // fetch, or even one replayed topic. A matching hello fences the FIFO stream;
 // updates themselves intentionally have no request/subscription identifier.
+async function checkManualReconnect() {
+  const f = await openFixture(state, { manualFrames: true, tickingClock: true });
+  const { page } = f;
+  const notice = page.getByText("⚠ 连接断开", { exact: true });
+  const button = page.getByRole("button", { name: "刷新数据" });
+  f.hello(await f.received("subscribe", 0));
+  // Freeze the backoff timer so only a button click can start this retry.
+  await page.clock.pauseAt(now + 60_000);
+  await f.disconnect();
+  await notice.waitFor();
+  let checks = 0;
+  await page.route("**/api/browser/status", async (route) => {
+    checks++;
+    await route.fulfill({ status: 204 });
+  });
+  await button.evaluate((el) => {
+    el.click();
+    el.click();
+  });
+  const first = await f.received("subscribe", 1);
+  assert.equal(checks, 1);
+  f.send({ type: "ping" });
+  await button.dispatchEvent("click");
+  const retry = await f.received("subscribe", 2);
+  assert.equal(retry.tab, first.tab);
+  assert.notEqual(retry.subscriptionId, first.subscriptionId);
+  f.hello(first);
+  await button.dispatchEvent("click");
+  // Still in recovery: the stale hello didn't turn this click into a refresh.
+  f.hello(await f.received("subscribe", 3));
+  await notice.waitFor({ state: "hidden" });
+  assert.deepEqual(f.counts(), { documents: 1, connections: 2 });
+  assert.deepEqual(f.errors, []);
+  await f.context.close();
+}
+
 async function checkNavigation(tasks) {
   const initial = await openFixture(tasks, { tab: "today", manualFrames: true });
   // The SSR bootstrap itself is authoritative; don't wait for a redundant
@@ -1127,6 +1163,7 @@ try {
     await rm(trustDir, { recursive: true, force: true });
   }
   await checkStartRecency(tasks);
+  await checkManualReconnect();
   await checkNavigation(tasks);
   const noJsToday = await openFixture(tasks, { tab: "today", js: false });
   assert.equal(TODAY_PAGE_ROWS, 8);

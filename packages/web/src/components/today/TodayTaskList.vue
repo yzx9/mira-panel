@@ -3,6 +3,7 @@ import { computed, onScopeDispose, ref, shallowReactive, watch } from "vue";
 import {
   COMPLETION_GRACE_MS,
   TODAY_PAGE_ROWS,
+  taskListTitle,
   todayLists,
   type TodayState,
   type TodayStatsState,
@@ -147,8 +148,14 @@ function turn(delta: number): void {
             ></button>
           </td>
           <td class="today-title" :class="{ 'today-child': task.depth > 0 }">
-            <span :title="task.title">{{ task.title }}</span>
-            <span v-if="task.meta" class="today-task-meta" :title="task.meta">{{ task.meta }}</span>
+            <div class="today-title-line">
+              <span class="today-task-name" :title="taskListTitle(task)">{{
+                taskListTitle(task)
+              }}</span>
+              <span v-if="task.meta" class="today-task-meta" :title="task.meta">{{
+                task.meta
+              }}</span>
+            </div>
           </td>
           <td class="today-when">{{ task.when }}</td>
           <td

@@ -119,7 +119,8 @@ export interface TodayTask extends CurrentTask {
   /** Server-formatted planned start time, empty when none. */
   when: string;
   effort: string;
-  /** Server-formatted +project #tags @deadline. */
+  projectName?: string;
+  /** Server-formatted #tags @deadline. */
   meta?: string;
   childIds?: string[];
   /** Upstream entity order, independent of the manually ordered Today rows. */

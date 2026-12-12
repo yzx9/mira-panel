@@ -390,7 +390,8 @@ const timedTask: TodayTask = {
   scheduledAt: 1_800_000_000_000,
   when: "11:00",
   effort: "0m/—",
-  meta: "+Project #Tag @18:00",
+  projectName: "Project",
+  meta: "#Tag @18:00",
 };
 const timedToday: TodayBody = { count: 1, rows: [timedTask], todayStr: "2027-01-15" };
 
@@ -553,7 +554,7 @@ test("an acknowledged schedule supersedes a pending poll without another fetch",
   for (const conn of clients) {
     assert.deepEqual(updatesOf(conn).findLast((m) => m.topic === "today:full")?.data, today);
   }
-  assert.equal(JSON.stringify(updatesOf(rail)).includes("+Project"), false);
+  assert.equal(JSON.stringify(updatesOf(rail)).includes("Project"), false);
 
   release(timedToday);
   await inflight;

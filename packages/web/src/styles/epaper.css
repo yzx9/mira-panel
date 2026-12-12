@@ -858,7 +858,7 @@ main.today-main {
   text-align: right;
 }
 .today-completion {
-  display: inline-grid;
+  display: grid;
   place-items: center;
   width: 44px;
   height: 44px;
@@ -866,7 +866,11 @@ main.today-main {
   font-weight: 700;
 }
 .today-list td button {
+  display: block;
   width: 44px;
+}
+.today-control button {
+  margin-left: auto;
 }
 .today-title {
   min-width: 0;
@@ -876,8 +880,15 @@ main.today-main {
 .today-title span {
   display: block;
 }
+.today-title-line {
+  position: relative;
+}
 .today-title .today-task-meta {
-  margin-top: 8px;
+  /* Use the space below the centered title without changing the row's alignment. */
+  position: absolute;
+  inset-inline: 0;
+  top: calc(100% + 3px);
+  line-height: 1.1;
   color: #666;
   font-size: 24px;
   word-spacing: 0.18em;

@@ -7,7 +7,7 @@ import { readFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { TODAY_PAGE_ROWS } from "@mira-panel/shared";
+import { TODAY_PAGE_ROWS, taskListTitle } from "@mira-panel/shared";
 import { createApp } from "../packages/server/src/app.ts";
 import { openBrowserTrust, trustCookie } from "../packages/server/src/browserTrust.ts";
 import { assemble, tabTitle } from "../packages/server/src/template.ts";
@@ -758,16 +758,16 @@ async function checkStartRecency(tasks) {
   fixture.today.plan.validUntil = midnight;
   const { page, context, errors, send, received } = await openFixture(fixture, { tab: "today" });
   const controls = page.locator(".today-controls");
-  const titles = page.locator(".today-title > span:first-child");
+  const titles = page.locator(".today-task-name");
   async function expectRows(...ids) {
     await titles.nth(ids.length - 1).waitFor();
     await page.waitForFunction(
-      (title) => document.querySelector(".today-title > span:first-child")?.textContent === title,
-      row(ids[0]).title,
+      (title) => document.querySelector(".today-task-name")?.textContent === title,
+      taskListTitle(row(ids[0])),
     );
     assert.deepEqual(
       await titles.allTextContents(),
-      ids.map((n) => row(n).title),
+      ids.map((n) => taskListTitle(row(n))),
     );
   }
   const start = (n) => page.getByRole("button", { name: `计时 ${row(n).title}`, exact: true });
@@ -1108,11 +1108,19 @@ try {
     depth: i === 2 || i === 5 ? 1 : 0,
     parentId: i === 2 ? "task-2" : i === 5 ? "task-5" : undefined,
     childIds: i === 1 ? ["task-3"] : i === 4 ? ["task-6"] : undefined,
+    projectName:
+      i === TODAY_PAGE_ROWS - 1
+        ? "很长的项目"
+        : i === 3
+          ? "Inbox"
+          : i === 0 || i === 5
+            ? "面板"
+            : undefined,
     meta:
       i === TODAY_PAGE_ROWS - 1
-        ? "+很长的项目 #细节 ".repeat(32)
+        ? "#细节 ".repeat(32)
         : i === 0 || i === 5
-          ? "+面板 #验收 @10-31"
+          ? "#验收 @10-31"
           : undefined,
     scheduledAt: i === 5 ? now + 11 * 60_000 : null,
     when: i === 5 ? "18:11" : "",
@@ -1184,7 +1192,7 @@ try {
     await scaled.page.getByRole("button", { name: "稍后", exact: true }).click();
     await scaled.page
       .locator(".today-list tbody")
-      .getByText("示例任务 6", { exact: true })
+      .getByText("+面板 示例任务 6", { exact: true })
       .waitFor();
     assert.deepEqual(await assertTodayFooter(scaled.page), footer);
     await assertFits(scaled.page);
@@ -1221,10 +1229,42 @@ try {
   assert.equal(await first.locator(".today-effort").innerText(), "20m/1h");
   const taskTitle = first.locator(".today-title span").first();
   const taskMeta = first.locator(".today-task-meta");
-  assert.equal(await taskMeta.innerText(), "+面板 #验收 @10-31");
-  const taskTitleBox = await taskTitle.boundingBox();
-  const taskMetaBox = await taskMeta.boundingBox();
-  assert.ok(taskMetaBox.y - (taskTitleBox.y + taskTitleBox.height) >= 8);
+  assert.equal(await taskTitle.innerText(), "+面板 示例任务 1");
+  assert.equal(await taskMeta.innerText(), "#验收 @10-31");
+  const inbox = taskRows.nth(3).locator(".today-title");
+  assert.equal(await inbox.locator("span").first().innerText(), "示例任务 4");
+  assert.equal(await inbox.locator(".today-task-meta").count(), 0);
+  async function assertTaskControlsAligned(rows) {
+    const offsets = await rows.evaluateAll((rows) => {
+      const center = (el) => {
+        const { top, height } = el.getBoundingClientRect();
+        return top + height / 2;
+      };
+      return rows.flatMap((row) => {
+        return Array.from(
+          row.querySelectorAll(".today-task-name, td:first-child > *, .today-control button"),
+          (el) => Math.abs(center(el) - center(row)),
+        );
+      });
+    });
+    assert.ok(
+      offsets.length && offsets.every((offset) => offset <= 1),
+      `Task control offsets: ${offsets}`,
+    );
+    for (const meta of await rows.locator(".today-task-meta").all()) {
+      assert.ok(
+        await meta.evaluate((el) => {
+          const bounds = el.getBoundingClientRect();
+          return (
+            bounds.top > el.previousElementSibling.getBoundingClientRect().bottom &&
+            bounds.bottom < el.closest("tr").getBoundingClientRect().bottom
+          );
+        }),
+        "Tags must fit between the centered title and the row divider",
+      );
+    }
+  }
+  await assertTaskControlsAligned(taskRows);
   assert.equal(await taskMeta.evaluate((el) => getComputedStyle(el).color), "rgb(102, 102, 102)");
   assert.equal(await taskRows.nth(5).locator(".today-when").innerText(), "18:11");
   assert.equal(await taskRows.nth(5).locator(".today-effort").innerText(), "1h30m/—");
@@ -1326,6 +1366,7 @@ try {
     .waitFor();
   assert.equal(await taskRows.count(), 2);
   assert.equal(await first.getByRole("img", { name: "正在提交 示例任务 1" }).innerText(), "…");
+  await assertTaskControlsAligned(taskRows);
   confirm();
   const checked = first.getByRole("button", { name: "撤销完成 示例任务 1" });
   await checked.waitFor();
@@ -1439,7 +1480,7 @@ try {
   assert.equal(await completeFirst.count(), 0);
   acknowledgeUndo();
   await completeFirst.waitFor();
-  assert.equal(await undoPage.getByText("示例任务 1", { exact: true }).count(), 1);
+  assert.equal(await undoPage.getByText("+面板 示例任务 1", { exact: true }).count(), 1);
   assert.equal(await undoFirst.count(), 0);
   assert.equal(undoWrites, 1);
   // A stale receipt must not turn the locally held row into a real task.
@@ -1450,7 +1491,7 @@ try {
   await undoFirst.click();
   await undoPage.getByText("已无法撤销，请查看 SP", { exact: true }).waitFor();
   assert.equal(await completeFirst.count(), 0);
-  assert.equal(await undoPage.getByText("示例任务 1", { exact: true }).count(), 0);
+  assert.equal(await undoPage.getByText("+面板 示例任务 1", { exact: true }).count(), 0);
   assert.deepEqual(undoFixture.errors, []);
   await undoFixture.context.close();
 
@@ -1543,7 +1584,8 @@ try {
       depth: 0,
       scheduledAt: now + minutes * minute,
       when: `18:${minutes}`,
-      meta: i === 0 ? "+很长的项目 #标签 @11-01 ".repeat(32) : "+规划 #稍后 @11-01",
+      projectName: i === 0 ? "很长的项目" : "规划",
+      meta: i === 0 ? "#标签 @11-01 ".repeat(32) : "#稍后 @11-01",
       effort: "0m/30m",
     };
   });
@@ -1589,7 +1631,11 @@ try {
   assert.equal(await later.getAttribute("aria-pressed"), "true");
   assert.equal(await todo.getAttribute("aria-pressed"), "false");
   await assertPager(plannerControls, true, false);
-  assert.match(await nextMain.locator(".today-task-meta").innerText(), /\+很长的项目 #标签 @11-01/);
+  assert.match(
+    await nextMain.locator(".today-title span").first().innerText(),
+    /^\+很长的项目 预约 1 /,
+  );
+  assert.match(await nextMain.locator(".today-task-meta").innerText(), /^#标签 @11-01/);
   assert.equal(await nextMain.locator(".today-when").innerText(), "18:11");
   await assertFits(plannerPage);
   await screenshot(plannerPage, "today-later");
@@ -1794,7 +1840,7 @@ try {
   const todayNoJs = await openFixture(tasks, { tab: "today", js: false });
   assert.match(
     await todayNoJs.page.locator("main").innerText(),
-    /已专注[\s\S]*示例任务 1[\s\S]*\+面板 #验收 @10-31/,
+    /已专注[\s\S]*\+面板 示例任务 1\s+#验收 @10-31/,
   );
   assert.equal(
     await todayNoJs.page

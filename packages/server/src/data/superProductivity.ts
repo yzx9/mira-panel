@@ -185,14 +185,8 @@ function names(items: unknown): Map<string, string> {
   return result;
 }
 
-function taskMeta(
-  task: Record<string, unknown>,
-  projects: Map<string, string>,
-  tags: Map<string, string>,
-): string {
+function taskMeta(task: Record<string, unknown>, tags: Map<string, string>): string {
   const parts: string[] = [];
-  const project = validTaskId(task.projectId) ? projects.get(task.projectId) : undefined;
-  if (project) parts.push(`+${project}`);
   for (const tagId of taskIds(task.tagIds) ?? []) {
     const tag = tagId === "TODAY" ? undefined : tags.get(tagId);
     if (tag) parts.push(`#${tag}`);
@@ -249,7 +243,10 @@ function projectToday(byId: TodayTaskMap, tags: unknown, extras: TodayExtras): T
     if (!t || visited.has(id)) return;
     visited.add(id);
     if (!t.done) {
-      const meta = taskMeta(t.data, projectNames, tagNames);
+      const projectName = validTaskId(t.data.projectId)
+        ? projectNames.get(t.data.projectId)
+        : undefined;
+      const meta = taskMeta(t.data, tagNames);
       const outsideTime = outsideChildTime(t);
       rows.push({
         id,
@@ -261,6 +258,7 @@ function projectToday(byId: TodayTaskMap, tags: unknown, extras: TodayExtras): T
         sourceRank: t.sourceRank,
         ...(t.parentId ? { parentId: t.parentId } : {}),
         ...(t.childIds ? { childIds: t.childIds } : {}),
+        ...(projectName ? { projectName } : {}),
         ...(meta ? { meta } : {}),
         ...(outsideTime !== undefined ? { outsideChildTime: outsideTime } : {}),
       });

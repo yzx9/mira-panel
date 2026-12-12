@@ -20,6 +20,10 @@ export function taskEffortLabel(spent: unknown, estimate: unknown): string {
   return `${compactDuration(spent)}/${estimate === 0 ? "—" : compactDuration(estimate)}`;
 }
 
+export function taskListTitle({ title, projectName }: TodayTask): string {
+  return projectName && projectName.toLowerCase() !== "inbox" ? `+${projectName} ${title}` : title;
+}
+
 export function todaySummaryReadout(
   today: TodayState,
   history: TodayStatsState | null,

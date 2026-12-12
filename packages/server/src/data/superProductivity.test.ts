@@ -86,7 +86,10 @@ test("Today projects only usable project, non-virtual tag and deadline metadata"
     },
   );
   assert.equal(todayStr, "2026-11-20");
-  assert.equal(rows?.[0]?.meta, `+Project #Deep work @${fmtDate(deadline)} ${fmtTime(deadline)}`);
+  assert.equal(rows?.[0]?.projectName, "Project");
+  assert.equal(rows?.[0]?.title, "dated");
+  assert.equal(rows?.[0]?.meta, `#Deep work @${fmtDate(deadline)} ${fmtTime(deadline)}`);
+  assert.equal(rows?.[2]?.projectName, undefined);
   assert.equal(rows?.[0]?.when, fmtTime(new Date(dueWithTime)));
   assert.equal(rows?.[1]?.meta, "@2026-11-21");
   assert.equal(rows?.[2]?.meta, undefined);

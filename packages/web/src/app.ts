@@ -1,18 +1,11 @@
-import { createSSRApp } from "vue";
-import { vaporInteropPlugin } from "@vue/runtime-vapor";
+import { createVaporSSRApp } from "vue";
 import { createRouter, type RouterHistory } from "vue-router";
-import { PANEL_PAGES, type PanelState, type TabId } from "@mira-panel/shared";
+import { PANEL_PAGES } from "@mira-panel/shared";
 import App from "./App.vue";
+import { takeBootstrapKey, type Bootstrap } from "./panel";
 import ClockDetail from "./components/clock/ClockDetail.vue";
 import GlmDetail from "./components/glm/GlmDetail.vue";
 import TodayDetail from "./components/TodayDetail.vue";
-
-export interface Bootstrap {
-  tab: TabId;
-  state: PanelState;
-  locked: boolean;
-  pinConfigured: boolean;
-}
 
 /** Neither the router nor the mutable bootstrap is shared between SSR requests. */
 export function createPanelApp(history: RouterHistory, bootstrap: Bootstrap) {
@@ -29,16 +22,16 @@ export function createPanelApp(history: RouterHistory, bootstrap: Bootstrap) {
       { path: PANEL_PAGES.glm.path, name: "glm", component: GlmDetail },
     ],
   });
-  // Consume the seed once; do not leave a second copy of private detail on root props after a lock.
+  const app = createVaporSSRApp(App);
+  // Consume the seed once; do not leave a second copy of private detail on the
+  // app after a lock.
   let seed: Bootstrap | undefined = bootstrap;
-  const app = createSSRApp(App, {
-    takeBootstrap: () => {
-      if (!seed) throw new Error("Panel bootstrap already consumed");
-      const value = seed;
-      seed = undefined;
-      return value;
-    },
+  app.provide(takeBootstrapKey, () => {
+    if (!seed) throw new Error("Panel bootstrap already consumed");
+    const value = seed;
+    seed = undefined;
+    return value;
   });
-  app.use(vaporInteropPlugin).use(router);
+  app.use(router);
   return { app, router };
 }

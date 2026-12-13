@@ -1,5 +1,6 @@
 import { createWebHistory } from "vue-router";
-import { createPanelApp, type Bootstrap } from "./app";
+import { createPanelApp } from "./app";
+import type { Bootstrap } from "./panel";
 
 async function hydrate() {
   const script = document.getElementById("panel-state");

@@ -1,12 +1,22 @@
 import { computed, inject, onScopeDispose, provide, ref, watch, type InjectionKey } from "vue";
 import { useRouter } from "vue-router";
-import { tabTitle, type TabId } from "@mira-panel/shared";
-import type { Bootstrap } from "./app";
+import { tabTitle, type PanelState, type TabId } from "@mira-panel/shared";
 import type { UsageDetailKind } from "./components/glm/usageDetails";
 import { useClock } from "./composables/useClock";
 import { useLock } from "./composables/useLock";
 import { usePanelState } from "./composables/usePanelState";
 import { useTodayActions } from "./composables/useTodayActions";
+
+export interface Bootstrap {
+  tab: TabId;
+  state: PanelState;
+  locked: boolean;
+  pinConfigured: boolean;
+}
+
+// Handed to the root as a provider, not a root prop: Vapor calls a
+// function-valued raw prop as a reactive source while collecting props.
+export const takeBootstrapKey: InjectionKey<() => Bootstrap> = Symbol("takeBootstrap");
 
 function createPanelStore({ state: initial, locked: initialLock, pinConfigured }: Bootstrap) {
   const router = useRouter();

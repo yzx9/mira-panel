@@ -1,14 +1,14 @@
 <script setup vapor lang="ts">
-import { computed, ref, watch } from "vue";
-import { RouterView } from "vue-router";
-import type { Bootstrap } from "./app";
-import { providePanel } from "./panel";
+import { computed, inject, ref, watch } from "vue";
+import { providePanel, takeBootstrapKey } from "./panel";
+import RouteOutlet from "./RouteOutlet.vue";
 import PinPad from "./components/PinPad.vue";
 import PanelLayout from "./components/PanelLayout.vue";
 import ClockDetail from "./components/clock/ClockDetail.vue";
 import UsageDetailsDialog from "./components/glm/UsageDetailsDialog.vue";
 
-const props = defineProps<{ takeBootstrap: () => Bootstrap }>();
+const takeBootstrap = inject(takeBootstrapKey);
+if (!takeBootstrap) throw new Error("Panel bootstrap provider missing");
 const {
   tab,
   state,
@@ -23,7 +23,7 @@ const {
   displayNow,
   usageDetail,
   hasTopic,
-} = providePanel(props.takeBootstrap());
+} = providePanel(takeBootstrap());
 const panelNotice = ref<string | null>(null);
 const railNotice = computed(
   () =>
@@ -117,7 +117,7 @@ async function onPinSubmit(pin: string): Promise<void> {
     @toggle-lock="onToggleLock"
   >
     <ClockDetail v-if="locked" />
-    <RouterView v-else />
+    <RouteOutlet v-else />
     <template #overlays>
       <PinPad
         v-if="pinPad"

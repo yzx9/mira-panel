@@ -9,9 +9,8 @@
   },
   "dependencies": {
     "@mira-panel/shared": "*",
-    "@vue/runtime-vapor": "3.6.0-rc.11",
-    "vue": "3.6.0-rc.11",
-    "vue-router": "4.6.5"
+    "vue": "*",
+    "vue-router": "5.7.1"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

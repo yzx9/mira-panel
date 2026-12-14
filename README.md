@@ -17,10 +17,10 @@ mira-panel/
     ├── shared/   # @mira-panel/shared — PanelState 视图模型、WS 订阅契约（topic/消息）、格式化器、常量
     ├── server/   # @mira-panel/server — Hono 应用 + 订阅 hub + 四个纯取数数据层 + SSR 外壳拼装
     ├── companion/ # macOS 屏幕事件、系统通知与分机上报入口
-    └── web/      # @mira-panel/web  — Vue 3.6 RC 全 Vapor 应用（SSR + 水合），无 VDOM 渲染器
+    └── web/      # @mira-panel/web  — Vue 3.6 RC，服务端 SSR + 客户端全 Vapor 水合
 ```
 
-技术栈：**Vue 3.6.0-rc.19 + Vue Router 5（全 Vapor：应用与路由视图都不经虚拟 DOM）+ Vite 8 + Hono 4 + TypeScript（全仓）**。
+技术栈：**Vue 3.6.0-rc.19 + Vue Router 5（客户端全 Vapor）+ Vite 8 + Hono 4 + TypeScript（全仓）**。
 格式化只用 oxfmt（`.ts/.json/.css/.vue/.md` 全覆盖，默认配置零 rc 文件）。
 
 ## 开发环境（Nix flake + direnv）
@@ -109,9 +109,9 @@ README，出现在电子纸上就是噪声。
   （`packages/shared/src/types.ts`），SSR 渲染它、页面内嵌同 JSON 供水合；
   WS 推送与 SSR 嵌入走**同一份投影**（hub 的 `payloadFor`）—— 客户端不做任何
   取数归一化，保证水合与后续推送显示一致。
-- **全 Vapor 应用**：每个 SFC 都按 Vapor 编译（无虚拟 DOM、细粒度响应式）；根应用用
-  `createVaporSSRApp` 创建，路由出口是本地的 `RouteOutlet.vue` ——
-  客户端 bundle 不再带 VDOM 渲染器和 interop 插件。
+- **服务端渲染，客户端全 Vapor**：服务端用 `createSSRApp` 和 Vue Router 自动注册的普通版
+  `RouterView` 输出 HTML；浏览器用 `createVaporSSRApp` 和手动注册的 Vapor 版 `RouterView`
+  水合。客户端不需要 VDOM 渲染器或 `vaporInteropPlugin`。
   每个 SSR 请求各建一份路由和状态；浏览器根组件提供一份 `panel.ts` 状态，三页读取它，不各自取数。
   三页共用 `PanelLayout.vue`，它把侧栏和 `<main>`
   渲染为 `.screen` 网格的直接子元素，悬浮层是同级元素但不参与排版。今天页组合专注卡和任务清单，
@@ -414,10 +414,10 @@ store 路径运行，无需 node_modules。`controllerKeyFile` 刻意是 `types.
 - **SSR bundle 必须内联整个 Vue runtime**：`@vue/runtime-vapor` 只有 esm-bundler 构建，
   `vue` 的 node 入口是预打包单文件且没有 vapor 导出 —— 外部化会得到跑不起来的混搭。
   见 `vite.config.ts` 的 `ssr.noExternal + resolve.conditions`。
-- **路由出口先用本地 `RouteOutlet.vue`**：`vue-router/experimental/vapor` 的 `RouterView`
-  是纯客户端组件（`setup` 直接建 DOM，没有 `ssrRender`），官方也注明 SSR 水合尚不支持 ——
-  放进 `renderToString` 会以 `document is not defined` 崩掉。面板只有一层扁平路由、
-  不用路由 props，`<component :is>` 接上匹配记录的组件就够了；上游支持后换回官方组件。
+- **`RouterView` 按注册名使用**：Vue Router 5.7 起支持 [Vapor 路由出口水合](https://router.vuejs.org/experimental/vapor.html#Server-Side-Rendering)。
+  `App.vue` 只写 `<RouterView />`，让两端各自解析。只在 `entry-client.ts` 从
+  `vue-router/experimental/vapor` 导入并注册；在共享组件里直接导入会让服务端执行
+  依赖 DOM 的实现，报 `document is not defined`。
 - **Vue 版本只钉在根 `package.json` 一处**（`devDependencies.vue`）：`overrides.vue` 用
   `"$vue"` 引用它，`packages/web` 只声明 `vue: "*"`。升级改根目录的版本号，再跑
   `npm install` 和截图验收。
@@ -511,10 +511,9 @@ ARTIFACT_DIR="$TMPDIR/mira-llm-layout" node scripts/check-llm-layout.mjs
 - [x] Super Productivity 今日待办、手排顺序、任务计时与本地番茄钟
 - [ ] 是否把 Pi 的字体改动（`noto-fonts-cjk-sans`）固化进 nix-config 仓库
 - [ ] GLM 错误消息里的上游响应体做一次 key 脱敏（一行加固，待确认）
-- [x] Vapor 根应用：`createVaporSSRApp`，路由出口暂用本地 `RouteOutlet.vue`，客户端 bundle
-      gzip 85.5KB → 60.1KB
-- [ ] Vue 3.6 稳定发布后：RC → stable；Vue Router 的 Vapor `RouterView` 支持 SSR 水合后
-      换掉 `RouteOutlet.vue`
+- [x] 客户端用 `createVaporSSRApp` 和官方 Vapor `RouterView` 水合，客户端 JS
+      gzip 85.5 KB → 60.6 KB
+- [ ] Vue 3.6 稳定发布后：RC → stable
 
 ## 重启服务（掉线时）
 

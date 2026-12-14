@@ -1,7 +1,6 @@
 <script setup vapor lang="ts">
 import { computed, inject, ref, watch } from "vue";
 import { providePanel, takeBootstrapKey } from "./panel";
-import RouteOutlet from "./RouteOutlet.vue";
 import PinPad from "./components/PinPad.vue";
 import PanelLayout from "./components/PanelLayout.vue";
 import ClockDetail from "./components/clock/ClockDetail.vue";
@@ -117,7 +116,7 @@ async function onPinSubmit(pin: string): Promise<void> {
     @toggle-lock="onToggleLock"
   >
     <ClockDetail v-if="locked" />
-    <RouteOutlet v-else />
+    <RouterView v-else />
     <template #overlays>
       <PinPad
         v-if="pinPad"

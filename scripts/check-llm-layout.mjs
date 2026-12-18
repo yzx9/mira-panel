@@ -1780,7 +1780,7 @@ try {
   assert.match(await review.innerText(), /18\s*分钟[^\n]*离开前的任务/);
   assert.equal(await review.locator("p").count(), 1);
   assert.equal(await review.getByRole("button").count(), 2);
-  const credit = review.getByRole("button", { name: "记到原任务", exact: true });
+  const credit = review.getByRole("button", { name: "补记并继续原任务", exact: true });
   const ignore = review.getByRole("button", { name: "忽略", exact: true });
   assert.equal(await credit.isEnabled(), true);
   assert.equal(await ignore.isEnabled(), true);

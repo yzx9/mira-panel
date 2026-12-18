@@ -63,6 +63,7 @@ export type ActionResult =
   | "uncertain"
   | "refresh-failed"
   | "save-failed"
+  | "credited-resume-unconfirmed"
   | "credit-conflict"
   | "undo-conflict"
   | { result: "ok"; undoToken: string }
@@ -149,18 +150,18 @@ export function createFocus(deps: FocusDeps) {
     return result;
   }
 
-  function updateReviews(reviews: FocusReview[]) {
+  function updateReview(review?: FocusReview) {
     const { reviews: _, ...clock } = state;
-    update(reviews.length ? { ...clock, reviews } : clock);
+    update(review ? { ...clock, reviews: [review] } : clock);
   }
 
   async function resolveReview(
     action: Extract<TaskAction, { kind: "review" }>,
   ): Promise<ActionResult> {
-    const [review, ...remaining] = state.reviews ?? [];
+    const review = state.reviews?.[0];
     if (review?.startedAt !== action.startedAt || review.endedAt === null) return "unavailable";
     if (action.decision !== "credit") {
-      updateReviews(remaining);
+      updateReview();
       return "ok";
     }
 
@@ -170,11 +171,11 @@ export function createFocus(deps: FocusDeps) {
     const version = unlockVersion;
     const mayDispatch = () => !deps.locked() && unlockVersion === version;
     const attempted: FocusReview = { ...review, credit: { ...credit, attempted: true } };
-    const restore = () => updateReviews([review, ...remaining]);
-    const checkSP = () => updateReviews([{ ...attempted, status: "check-sp" }, ...remaining]);
+    const restore = () => updateReview(review);
+    const checkSP = () => updateReview({ ...attempted, status: "check-sp" });
 
     // A process restart or an uncertain write must never replay an additive POST.
-    updateReviews([attempted, ...remaining]);
+    updateReview(attempted);
     if (!(await save())) {
       restore();
       return "save-failed";
@@ -210,9 +211,19 @@ export function createFocus(deps: FocusDeps) {
       checkSP();
       return err instanceof TaskApiError && !err.uncertain ? "unavailable" : "uncertain";
     }
-    updateReviews(remaining);
+    updateReview();
     void deps.refreshEffort().catch(() => undefined);
-    return "ok";
+    // The credit is final even if the tracker changed or the start cannot be verified.
+    if (!mayDispatch()) return "credited-resume-unconfirmed";
+    const active = await deps.readCurrent().catch(() => undefined);
+    if (!mayDispatch() || active === undefined) return "credited-resume-unconfirmed";
+    if (active) {
+      if (active.id !== credit.taskId) return "credited-resume-unconfirmed";
+      if (state.phase !== "work") set("work", deps.workMs ?? FOCUS_WORK_MS);
+      return "ok";
+    }
+    const resumed = await track({ kind: "start", id: credit.taskId }, mayDispatch);
+    return resumed === "ok" ? "ok" : "credited-resume-unconfirmed";
   }
 
   async function completion(action: CompletionAction, version: number): Promise<ActionResult> {
@@ -275,12 +286,19 @@ export function createFocus(deps: FocusDeps) {
         return "unavailable";
       }
     }
-    if (deps.locked()) return "locked";
+    return track(action, () => !deps.locked());
+  }
 
+  async function track(
+    action: Extract<TaskAction, { kind: "start" | "pause" }>,
+    mayDispatch: () => boolean,
+  ): Promise<ActionResult> {
+    if (!mayDispatch()) return "locked";
     try {
-      if (action.kind === "start") await deps.api.start(action.id);
-      else await deps.api.stop();
+      if (action.kind === "start") await deps.api.start(action.id, mayDispatch);
+      else await deps.api.stop(mayDispatch);
     } catch (err) {
+      if (err instanceof DispatchCancelled) return "locked";
       if (!(err instanceof TaskApiError) || err.uncertain) {
         set("uncertain");
         await deps.readCurrent().catch(() => null);
@@ -312,9 +330,8 @@ export function createFocus(deps: FocusDeps) {
 
   async function processAbsence(absence: Absence): Promise<ActionResult> {
     const stillAway = () => away === absence && deps.locked();
-    const previous = state.reviews ?? [];
     // A restored, unfinished review is not permission to try another stop.
-    if (!stillAway() || previous.at(-1)?.endedAt === null) return "ok";
+    if (!stillAway() || state.reviews?.[0]?.endedAt === null) return "ok";
     const original = await absence.original;
     if (!stillAway() || original === null) return "ok";
     if (!original && !absence.last && state.phase !== "work" && state.phase !== "uncertain") {
@@ -328,7 +345,7 @@ export function createFocus(deps: FocusDeps) {
       status: "check-sp",
       ...(title ? { taskTitle: title.slice(0, 500) } : {}),
     };
-    updateReviews([...previous, review]);
+    updateReview(review);
     if (!original) return "ok";
     const reserved = await save();
     if (!stillAway()) {
@@ -371,10 +388,7 @@ export function createFocus(deps: FocusDeps) {
     // The grace period was already recorded by SP. Count only from its ack.
     update({
       ...IDLE_FOCUS,
-      reviews: [
-        ...previous,
-        { ...review, startedAt: stoppedAt, status, ...(credit ? { credit } : {}) },
-      ],
+      reviews: [{ ...review, startedAt: stoppedAt, status, ...(credit ? { credit } : {}) }],
     });
     return "ok";
   }
@@ -464,6 +478,14 @@ export function createFocus(deps: FocusDeps) {
         absence.processing = true;
         await run("leave", () => processAbsence(absence));
       }, LOCK_GRACE_MS);
+      // Ignore even on a short lock with no new stop. Serialize behind any in-flight
+      // credit or return, but keep an open interval restored after a restart.
+      if (state.reviews?.[0]?.endedAt != null || pending?.key === "return") {
+        await run("ignore-previous", async () => {
+          if (state.reviews?.[0]?.endedAt != null) updateReview();
+          return "ok";
+        });
+      }
     },
     async returned(): Promise<void> {
       const endedAt = now();
@@ -475,18 +497,11 @@ export function createFocus(deps: FocusDeps) {
         absence.returnedAt = endedAt;
         absence.cancel();
       }
-      if (!absence?.processing && state.reviews?.at(-1)?.endedAt !== null) return;
+      if (!absence?.processing && state.reviews?.[0]?.endedAt !== null) return;
       await run("return", async () => {
-        const reviews = state.reviews ?? [];
-        const review = reviews.at(-1);
+        const review = state.reviews?.[0];
         if (review?.endedAt === null) {
-          update({
-            ...state,
-            reviews: [
-              ...reviews.slice(0, -1),
-              { ...review, endedAt: Math.max(endedAt, review.startedAt) },
-            ],
-          });
+          updateReview({ ...review, endedAt: Math.max(endedAt, review.startedAt) });
         }
         return "ok";
       });

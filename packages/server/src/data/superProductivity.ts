@@ -23,7 +23,7 @@ export interface TaskApi {
   list(): Promise<TodayBody>;
   stats(mayDispatch: () => boolean): Promise<TodayStats>;
   current(): Promise<CurrentTask | null>;
-  start(id: string): Promise<void>;
+  start(id: string, mayDispatch?: () => boolean): Promise<void>;
   stop(mayDispatch?: () => boolean): Promise<void>;
   done(id: string, mayDispatch?: () => boolean): Promise<number | null>;
   undoDone(
@@ -455,8 +455,8 @@ export function createTaskApi(secret = panelSecret, request: Transport = directR
       const task = await call("/task-control/current");
       return task === null ? null : identity(task);
     },
-    async start(id) {
-      await call(`${taskPath(id)}/start`, "POST");
+    async start(id, mayDispatch) {
+      await call(`${taskPath(id)}/start`, "POST", undefined, mayDispatch);
     },
     async stop(mayDispatch) {
       await call("/task-control/stop", "POST", undefined, mayDispatch);

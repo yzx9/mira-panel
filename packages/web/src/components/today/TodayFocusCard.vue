@@ -74,7 +74,7 @@ function updateSchedule(kind: "snooze" | "clear-time"): void {
           :disabled="blocked || !review.canCredit"
           @click="emit('review', review.startedAt, 'credit')"
         >
-          记到原任务
+          补记并继续原任务
         </button>
         <button
           type="button"

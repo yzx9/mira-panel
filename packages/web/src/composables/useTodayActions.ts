@@ -56,6 +56,8 @@ export function useTodayActions(unavailable: () => boolean) {
       if (res.ok && result === "ok") return typeof undoToken === "string" ? { undoToken } : {};
       if (res.status === 403) taskNotice.value = "面板已锁定";
       else if (result === "undo-conflict") taskNotice.value = "已无法撤销，请查看 SP";
+      else if (result === "credited-resume-unconfirmed")
+        taskNotice.value = "工时已补记，请在 SP 确认原任务是否计时";
       else if (result === "credit-conflict") taskNotice.value = "无法补记，请核对 SP";
       else if (result === "schedule-conflict") taskNotice.value = "计划时间已更改，请核对 SP";
       else if (res.status === 409) taskNotice.value = "另一操作正在处理";

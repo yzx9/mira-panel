@@ -29,6 +29,7 @@ function fixture(
   let beforeStop: (() => Promise<void>) | undefined;
   let baseline: number | null = 0;
   let addTimeout = false;
+  let beforeStart: (() => void) | undefined;
   const credits: { id: string; date: string; duration: number }[] = [];
   let effortRefreshes = 0;
   const log = () => {
@@ -38,7 +39,9 @@ function fixture(
     store,
     updateSchedule,
     api: {
-      async start(id) {
+      async start(id, mayDispatch) {
+        beforeStart?.();
+        if (mayDispatch && !mayDispatch()) throw new DispatchCancelled();
         starts++;
         log();
         began = now;
@@ -102,6 +105,9 @@ function fixture(
     refreshes: () => effortRefreshes,
     setBaseline: (value: number | null) => {
       baseline = value;
+    },
+    beforeStart: (fn: () => void) => {
+      beforeStart = fn;
     },
     timeoutOnAdd: () => {
       addTimeout = true;
@@ -394,7 +400,7 @@ test("explicit lock stops the active task once and persists a review through res
   assert.deepEqual(next.calls(), { starts: 0, stops: 0, done: 0 });
 });
 
-test("consecutive absences stay separate until each has been reviewed", async () => {
+test("a second lock ignores the older review and only offers the latest interval", async () => {
   const f = fixture();
   for (const [minute, id] of [
     [10, "A"],
@@ -411,14 +417,15 @@ test("consecutive absences stay separate until each has been reviewed", async ()
     f.unlock();
     await f.focus.returned();
   }
-  assert.equal(f.focus.snapshot().review?.taskTitle, "A");
-  assert.equal(await f.focus.execute({ kind: "review", startedAt: 13 * 60_000 }), "ok");
+  assert.equal(await f.focus.execute({ kind: "review", startedAt: 13 * 60_000 }), "unavailable");
   assert.deepEqual(f.focus.snapshot().review, {
     startedAt: 43 * 60_000,
     endedAt: 55 * 60_000,
     status: "pending",
     taskTitle: "B",
   });
+  assert.equal(await f.focus.execute({ kind: "review", startedAt: 43 * 60_000 }), "ok");
+  assert.equal(f.focus.snapshot().review, undefined);
   assert.deepEqual(f.calls(), { starts: 2, stops: 2, done: 0 });
 });
 
@@ -489,9 +496,9 @@ test("return and relock during transport preparation cannot dispatch the old sto
   f.unlock();
   const returning = f.focus.returned();
   f.lock();
-  await f.focus.leave();
+  const relock = f.focus.leave();
   allowDispatch();
-  await Promise.all([delayed, returning]);
+  await Promise.all([delayed, returning, relock]);
   assert.equal(f.tracked(), "A");
   assert.equal(f.calls().stops, 0);
   assert.equal(f.focus.snapshot().review, undefined);
@@ -532,20 +539,72 @@ const memoryStore = () => ({
   save: async () => {},
 });
 
-test("credit adds only time from actual stop acknowledgement, once", async () => {
+test("credit adds only the confirmed absence once and resumes the original task at click time", async () => {
   const f = fixture(memoryStore());
   f.beforeStop(async () => f.at(noon + 3.5)); // ack arrives after its deadline
   const action = await returnedFromLock(f);
   assert.equal(action.startedAt, (noon + 3.5) * 60_000);
   assert.equal(f.focus.snapshot().review?.canCredit, true);
+  f.at(noon + 25); // The user decides five minutes after returning.
   const first = f.focus.execute(action);
   assert.equal(first, f.focus.execute(action));
   assert.equal(await f.focus.execute({ ...action, decision: "ignore" }), "busy");
   assert.equal(await first, "ok");
   assert.deepEqual(f.credits, [{ id: "original", date: "2026-11-20", duration: 16.5 * 60_000 }]);
+  assert.equal(f.tracked(), "original");
+  assert.equal(f.focus.snapshot().phase, "work");
+  assert.equal(f.focus.snapshot().startedAt, (noon + 25) * 60_000);
+  assert.equal(f.calls().starts, 1);
   assert.equal(f.refreshes(), 1);
   assert.equal(f.focus.snapshot().review, undefined);
   assert.equal(await f.focus.execute(action), "unavailable");
+});
+
+test("a short relock without a task durably ignores the previous prompt", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "mira-short-relock-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = defaultFocusFile(dir);
+  const f = fixture(await openFocusStore(file));
+  const stale = await returnedFromLock(f);
+  f.lock();
+  await f.focus.leave();
+  f.unlock();
+  await f.focus.returned();
+  assert.equal(await f.focus.execute(stale), "unavailable");
+  assert.equal((await openFocusStore(file)).initial.reviews, undefined);
+  assert.deepEqual(f.credits, []);
+});
+
+test("restoring a legacy queue exposes only its latest review", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "mira-old-queue-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "focus.json");
+  const old = { startedAt: 10, endedAt: 20, status: "pending" };
+  const latest = { ...old, startedAt: 30, endedAt: 40 };
+  await writeFile(file, JSON.stringify({ ...memoryStore().initial, reviews: [old, latest] }));
+  const f = fixture(await openFocusStore(file));
+  assert.deepEqual(f.focus.snapshot().review, latest);
+  await f.focus.execute({ kind: "review", startedAt: 30 });
+  assert.equal((await openFocusStore(file)).initial.reviews, undefined);
+});
+
+test("confirmed credit is final even when resume is blocked or cannot be confirmed", async () => {
+  for (const reason of ["other-task", "relocked", "timeout"]) {
+    const f = fixture(memoryStore());
+    const action = await returnedFromLock(f);
+    if (reason === "other-task") f.setExternalTask("B");
+    if (reason === "relocked") f.beforeStart(f.lock);
+    if (reason === "timeout")
+      f.beforeStart(() => {
+        throw new TaskApiError("timeout", true);
+      });
+    assert.equal(await f.focus.execute(action), "credited-resume-unconfirmed");
+    assert.equal(f.focus.snapshot().review, undefined);
+    f.unlock();
+    assert.equal(await f.focus.execute(action), "unavailable");
+    assert.equal(f.credits.length, 1);
+    assert.equal(f.tracked(), reason === "other-task" ? "B" : null);
+  }
 });
 
 test("ignore and unsuitable intervals do not write time to SP", async () => {
@@ -570,6 +629,7 @@ test("ignore and unsuitable intervals do not write time to SP", async () => {
       assert.equal(await f.focus.execute(action), "credit-conflict", variant);
     assert.equal(await f.focus.execute({ ...action, decision: "ignore" }), "ok");
     assert.deepEqual(f.credits, []);
+    assert.equal(f.calls().starts, 0);
     assert.equal(f.focus.snapshot().review, undefined);
   }
 });

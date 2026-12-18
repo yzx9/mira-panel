@@ -8,7 +8,7 @@ export type ReviewCredit = { taskId: string; date: string; baseline: number; att
 export type FocusReview = Omit<NonNullable<FocusState["review"]>, "canCredit"> & {
   credit?: ReviewCredit;
 };
-export type FocusSnapshot = Omit<FocusState, "review"> & { reviews?: FocusReview[] };
+export type FocusSnapshot = Omit<FocusState, "review"> & { reviews?: [FocusReview] };
 
 export function defaultFocusFile(xdg?: string, home?: string) {
   return stateFile("focus.json", xdg, home);
@@ -67,10 +67,9 @@ function decodeReview(raw: unknown): FocusReview | undefined {
 
 function decode(raw: string): FocusSnapshot {
   const { phase, startedAt, endsAt, reviews: rawReviews } = JSON.parse(raw);
-  const reviews = Array.isArray(rawReviews)
-    ? rawReviews.map(decodeReview).filter((review): review is FocusReview => !!review)
-    : [];
-  const pending = reviews.length ? { reviews } : {};
+  // Older snapshots stored a FIFO queue, oldest first. Never revive superseded prompts.
+  const latest = Array.isArray(rawReviews) ? decodeReview(rawReviews.at(-1)) : undefined;
+  const pending: Pick<FocusSnapshot, "reviews"> = latest ? { reviews: [latest] } : {};
   if (
     (phase === "work" || phase === "break") &&
     Number.isSafeInteger(startedAt) &&

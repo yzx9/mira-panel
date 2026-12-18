@@ -626,8 +626,8 @@ test("invalid task, date, and durations never reach the SP transport", async () 
   }
 });
 
-test("SP stop and addTime both recheck authorization after the asynchronous credential lookup", async () => {
-  for (const action of ["stop", "add"] as const) {
+test("SP start, stop and addTime recheck authorization after the asynchronous credential lookup", async () => {
+  for (const action of ["start", "stop", "add"] as const) {
     let unblock!: () => void;
     const blocked = new Promise<void>((resolve) => (unblock = resolve));
     let allowed = true;
@@ -644,7 +644,11 @@ test("SP stop and addTime both recheck authorization after the asynchronous cred
       return allowed;
     };
     const pending =
-      action === "stop" ? api.stop(guard) : api.addTime("leaf", "2026-11-21", 1, guard);
+      action === "start"
+        ? api.start("leaf", guard)
+        : action === "stop"
+          ? api.stop(guard)
+          : api.addTime("leaf", "2026-11-21", 1, guard);
     assert.equal(checked, false);
     allowed = false;
     unblock();

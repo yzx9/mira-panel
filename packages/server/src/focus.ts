@@ -145,11 +145,26 @@ export function createFocus(deps: FocusDeps) {
     };
   }
 
-  function trackerSnapshot(active: CurrentTask | null, at: number): FocusSnapshot {
+  function trackerSnapshot(
+    active: CurrentTask | null,
+    at: number,
+    review?: FocusReview,
+  ): FocusSnapshot {
     const { waitingSince, ...round } = state;
     if (active) {
       if (state.phase === "work" && waitingSince === undefined) return state;
       if (waitingSince !== undefined && at < waitingSince + SWITCH_GRACE_MS) return round;
+      const interrupted = review?.credit?.round;
+      if (state.phase !== "work" && interrupted && review?.endedAt != null) {
+        // Keep credited lock time in the old round; exclude only the delay after unlock.
+        const gap = Math.max(0, at - review.endedAt);
+        return {
+          ...round,
+          phase: "work",
+          startedAt: interrupted.startedAt + gap,
+          endsAt: interrupted.endsAt + gap,
+        };
+      }
       // SP has no session timestamp. A new round starts at the first confirmed observation.
       return phaseSnapshot("work", deps.workMs ?? FOCUS_WORK_MS, at);
     }
@@ -259,10 +274,10 @@ export function createFocus(deps: FocusDeps) {
     if (!mayDispatch() || active === undefined) return "credited-resume-unconfirmed";
     if (active) {
       if (active.id !== credit.taskId) return "credited-resume-unconfirmed";
-      update(trackerSnapshot(active, now()));
+      update(trackerSnapshot(active, now(), review));
       return "ok";
     }
-    const resumed = await track({ kind: "start", id: credit.taskId }, mayDispatch);
+    const resumed = await track({ kind: "start", id: credit.taskId }, mayDispatch, { review });
     return resumed === "ok" ? "ok" : "credited-resume-unconfirmed";
   }
 
@@ -339,13 +354,13 @@ export function createFocus(deps: FocusDeps) {
         return "unavailable";
       }
     }
-    return track(action, unlocked, requestedAt);
+    return track(action, unlocked, { requestedAt });
   }
 
   async function track(
     action: Extract<TaskAction, { kind: "start" | "pause" }>,
     mayDispatch: () => boolean,
-    requestedAt?: number,
+    { requestedAt, review }: { requestedAt?: number; review?: FocusReview },
   ): Promise<ActionResult> {
     if (!mayDispatch()) return "locked";
     try {
@@ -353,12 +368,13 @@ export function createFocus(deps: FocusDeps) {
       else await deps.api.stop(mayDispatch);
     } catch (err) {
       if (err instanceof DispatchCancelled) return "locked";
-      if (!(err instanceof TaskApiError) || err.uncertain) {
+      if (err instanceof TaskApiError && !err.uncertain) return "unavailable";
+      // For a lost resume acknowledgement, confirm the tracker without replaying start.
+      if (!review) {
         update(phaseSnapshot("uncertain"));
         await deps.readCurrent().catch(() => null);
         return "uncertain";
       }
-      return "unavailable";
     }
 
     try {
@@ -371,7 +387,7 @@ export function createFocus(deps: FocusDeps) {
         const since = state.waitingSince;
         const canCredit = gapSession === unlockVersion;
         const at = since !== undefined && requestedAt !== undefined ? requestedAt : now();
-        update(trackerSnapshot(current, at));
+        update(trackerSnapshot(current, at, review));
         // SP may start a child of the selected task. Only credit the confirmed
         // tracker, never a desktop observation or an automatic lock-review resume.
         if (
@@ -457,9 +473,13 @@ export function createFocus(deps: FocusDeps) {
       : null;
     const status =
       absence.returnedAt !== undefined && absence.returnedAt <= stoppedAt ? "check-sp" : "pending";
+    const round =
+      before.phase === "work" && before.startedAt !== null && before.endsAt !== null
+        ? { startedAt: before.startedAt, endsAt: before.endsAt }
+        : undefined;
     const credit =
       baseline !== null && status === "pending" && stillAway()
-        ? { taskId: current.id, date, baseline }
+        ? { taskId: current.id, date, baseline, ...(round ? { round } : {}) }
         : undefined;
     // The grace period was already recorded by SP. Count only from its ack.
     update({

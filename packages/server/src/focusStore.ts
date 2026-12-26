@@ -4,7 +4,13 @@ import type { FocusState } from "@mira-panel/shared";
 import { validTaskId } from "./data/superProductivity.ts";
 
 export const MAX_DAY_MS = 24 * 60 * 60_000;
-export type ReviewCredit = { taskId: string; date: string; baseline: number; attempted?: true };
+export type ReviewCredit = {
+  taskId: string;
+  date: string;
+  baseline: number;
+  round?: { startedAt: number; endsAt: number };
+  attempted?: true;
+};
 export type FocusReview = Omit<NonNullable<FocusState["review"]>, "canCredit"> & {
   credit?: ReviewCredit;
 };
@@ -14,9 +20,9 @@ export function defaultFocusFile(xdg?: string, home?: string) {
   return stateFile("focus.json", xdg, home);
 }
 
-function decodeCredit(raw: unknown): ReviewCredit | undefined {
+function decodeCredit(raw: unknown, stoppedAt: number): ReviewCredit | undefined {
   if (!raw || typeof raw !== "object") return undefined;
-  const { taskId, date, baseline, attempted } = raw as Record<string, unknown>;
+  const { taskId, date, baseline, attempted, round } = raw as Record<string, unknown>;
   if (
     !validTaskId(taskId) ||
     typeof date !== "string" ||
@@ -28,7 +34,23 @@ function decodeCredit(raw: unknown): ReviewCredit | undefined {
     (attempted !== undefined && attempted !== true)
   )
     return undefined;
-  return { taskId, date, baseline, ...(attempted ? { attempted } : {}) };
+  const credit: ReviewCredit = { taskId, date, baseline, ...(attempted ? { attempted } : {}) };
+  if (round && typeof round === "object") {
+    const { startedAt, endsAt } = round as Record<string, unknown>;
+    if (
+      typeof startedAt === "number" &&
+      Number.isSafeInteger(startedAt) &&
+      startedAt >= 0 &&
+      startedAt <= stoppedAt &&
+      typeof endsAt === "number" &&
+      Number.isSafeInteger(endsAt) &&
+      endsAt > startedAt &&
+      endsAt <= 8.64e15
+    ) {
+      credit.round = { startedAt, endsAt };
+    }
+  }
+  return credit;
 }
 
 function decodeReview(raw: unknown): FocusReview | undefined {
@@ -55,7 +77,7 @@ function decodeReview(raw: unknown): FocusReview | undefined {
     (status !== "pending" && status !== "check-sp")
   )
     return undefined;
-  const credit = endedAt === null ? undefined : decodeCredit(rawCredit);
+  const credit = endedAt === null ? undefined : decodeCredit(rawCredit, startedAt);
   return {
     startedAt,
     endedAt,

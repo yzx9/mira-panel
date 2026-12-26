@@ -564,6 +564,50 @@ test("credit adds only the confirmed absence once and resumes the original task 
   assert.equal(await f.focus.execute(action), "unavailable");
 });
 
+test("credit resumes the interrupted round, including credited time but not the decision gap", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "mira-resume-round-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = defaultFocusFile(dir);
+  const f = fixture(await openFocusStore(file));
+  f.at(noon - 10);
+  await f.focus.execute({ kind: "start", id: "original" });
+  const action = await returnedFromLock(f);
+  assert.equal(f.focus.snapshot().phase, "idle");
+  const resumed = fixture(await openFocusStore(file));
+  resumed.at(noon + 25);
+  assert.equal(await resumed.focus.execute(action), "ok");
+  assert.equal(resumed.tracked(), "original");
+  const round = resumed.focus.snapshot();
+  assert.deepEqual(round, {
+    phase: "work",
+    startedAt: (noon - 5) * 60_000,
+    endsAt: (noon + 20) * 60_000,
+  });
+  assert.equal(focusReadout(round, (noon + 25) * 60_000).advice, "建议休息");
+  assert.equal(resumed.credits[0]?.duration, 17 * 60_000);
+  assert.equal(await resumed.focus.execute(action), "unavailable");
+  assert.equal(resumed.calls().starts, 1);
+  assert.deepEqual(fixture(await openFocusStore(file)).focus.snapshot(), round);
+});
+
+test("a lost resume acknowledgement uses tracker confirmation without restarting or recrediting", async () => {
+  const f = fixture(memoryStore());
+  f.at(noon - 2);
+  await f.focus.execute({ kind: "start", id: "original" });
+  const action = await returnedFromLock(f);
+  let attempts = 0;
+  f.beforeStart(() => {
+    attempts++;
+    f.setExternalTask("original"); // SP applied the command but its reply was lost.
+    throw new TaskApiError("timeout", true);
+  });
+  assert.equal(await f.focus.execute(action), "ok");
+  assert.equal(f.focus.snapshot().startedAt, (noon - 2) * 60_000);
+  assert.equal(f.focus.snapshot().phase, "work");
+  assert.equal(attempts, 1);
+  assert.equal(f.credits.length, 1);
+});
+
 test("a short relock without a task durably ignores the previous prompt", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "mira-short-relock-"));
   t.after(() => rm(dir, { recursive: true, force: true }));

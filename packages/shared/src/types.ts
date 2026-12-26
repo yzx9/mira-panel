@@ -166,6 +166,8 @@ export interface FocusState {
   startedAt: number | null;
   /** Advisory phase target, never an automatic stop or resume. */
   endsAt: number | null;
+  /** Freeze the current work round here while waiting for the next task. */
+  waitingSince?: number;
   review?: {
     startedAt: number;
     endedAt: number | null;

@@ -66,7 +66,7 @@ function decodeReview(raw: unknown): FocusReview | undefined {
 }
 
 function decode(raw: string): FocusSnapshot {
-  const { phase, startedAt, endsAt, reviews: rawReviews } = JSON.parse(raw);
+  const { phase, startedAt, endsAt, waitingSince, reviews: rawReviews } = JSON.parse(raw);
   // Older snapshots stored a FIFO queue, oldest first. Never revive superseded prompts.
   const latest = Array.isArray(rawReviews) ? decodeReview(rawReviews.at(-1)) : undefined;
   const pending: Pick<FocusSnapshot, "reviews"> = latest ? { reviews: [latest] } : {};
@@ -77,6 +77,9 @@ function decode(raw: string): FocusSnapshot {
     Number.isSafeInteger(endsAt) &&
     endsAt > startedAt
   ) {
+    if (phase === "work" && Number.isSafeInteger(waitingSince) && waitingSince >= startedAt) {
+      return { phase, startedAt, endsAt, waitingSince, ...pending };
+    }
     return { phase, startedAt, endsAt, ...pending };
   }
   if ((phase === "idle" || phase === "uncertain") && startedAt === null && endsAt === null) {

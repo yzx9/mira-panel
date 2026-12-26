@@ -18,13 +18,14 @@ const health = ({ ok, stale, error, fetchedAt }: Health): Health => ({
   fetchedAt,
 });
 function railFocus(
-  { phase, startedAt, endsAt, review }: FocusState,
+  { phase, startedAt, endsAt, waitingSince, review }: FocusState,
   hideReview: boolean,
 ): FocusState {
   return {
     phase,
     startedAt,
     endsAt,
+    waitingSince,
     ...(!hideReview &&
       review && {
         review: { startedAt: review.startedAt, endedAt: review.endedAt, status: review.status },

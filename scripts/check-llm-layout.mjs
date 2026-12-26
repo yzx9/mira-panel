@@ -1181,6 +1181,38 @@ try {
   await assertTodayFooter(noJsToday.page);
   assert.equal(await noJsToday.page.locator(".today-list tbody tr").count(), TODAY_PAGE_ROWS);
   await noJsToday.context.close();
+
+  const waiting = structuredClone(tasks);
+  waiting.tracker.current = null;
+  waiting.focus = {
+    phase: "work",
+    startedAt: now - 25 * 60_000,
+    endsAt: now,
+    waitingSince: now - 30_000,
+  };
+  const gap = await openFixture(waiting, { tab: "today" });
+  const frozen = gap.page.locator(".focus-card");
+  await frozen.getByText("等待下一项", { exact: true }).waitFor();
+  assert.match(await frozen.innerText(), /24\s*\/ 25 分钟/);
+  assert.doesNotMatch(await frozen.innerText(), /建议休息/);
+  assert.match(await gap.page.locator(".today-preview-focus").innerText(), /24\s*分钟/);
+  await assertFits(gap.page);
+  await screenshot(gap.page, "today-waiting");
+  gap.send({
+    type: "update",
+    topic: "today:focus",
+    now: now + 30_000,
+    data: {
+      phase: "break",
+      startedAt: waiting.focus.waitingSince,
+      endsAt: waiting.focus.waitingSince + 300_000,
+    },
+  });
+  await frozen.getByText("已休息", { exact: true }).waitFor();
+  assert.match(await frozen.innerText(), /1\s*\/ 5 分钟/);
+  assert.deepEqual(gap.errors, []);
+  await gap.context.close();
+
   for (const viewport of [
     { width: 1100, height: 825 },
     { width: 1280, height: 720 },

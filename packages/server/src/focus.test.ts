@@ -55,7 +55,11 @@ function fixture(
         current = null;
         if (loseReadbackOnStop) offline = true;
       },
-      async done() {
+      async done(id) {
+        if (current?.id === id) {
+          log();
+          current = null;
+        }
         done++;
         return done;
       },
@@ -293,16 +297,16 @@ test("an active desktop task starts a local clock once, without restarting the S
   const first = fixture(await openFocusStore(file));
   first.at(10);
   const tracker = async () => ({ id: "sp-task", title: "Already tracking" });
-  await first.focus.adoptActiveRound(tracker);
+  await first.focus.observeTracker(tracker);
   const start = first.focus.snapshot();
   assert.deepEqual(start, { phase: "work", startedAt: 10 * 60_000, endsAt: 35 * 60_000 });
   first.at(15);
-  await first.focus.adoptActiveRound(tracker);
+  await first.focus.observeTracker(tracker);
   assert.deepEqual(first.focus.snapshot(), start);
   assert.deepEqual(first.calls(), { starts: 0, stops: 0, done: 0 });
   const restarted = fixture(await openFocusStore(file));
   restarted.at(15);
-  await restarted.focus.adoptActiveRound(tracker);
+  await restarted.focus.observeTracker(tracker);
   assert.equal(focusReadout(restarted.focus.snapshot(), 15 * 60_000).elapsed, 5);
   assert.deepEqual(restarted.calls(), { starts: 0, stops: 0, done: 0 });
 });
@@ -311,14 +315,14 @@ test("a tracker observation cannot start a round while locked or after a conflic
   const f = fixture();
   f.lock();
   let reads = 0;
-  await f.focus.adoptActiveRound(async () => {
+  await f.focus.observeTracker(async () => {
     reads++;
     return null;
   });
   assert.equal(reads, 0);
   f.unlock();
   let report!: (task: CurrentTask) => void;
-  const adoption = f.focus.adoptActiveRound(
+  const adoption = f.focus.observeTracker(
     () =>
       new Promise((resolve) => {
         report = resolve;
@@ -701,7 +705,136 @@ test("a save failure reports the persistence problem without replaying the SP ac
   assert.deepEqual(f.calls(), { starts: 1, stops: 0, done: 0 });
 });
 
-test("the target is advisory and only an explicit pause ends tracking and starts a break", async () => {
+async function waiting(f: ReturnType<typeof fixture>, minute = noon) {
+  f.at(minute - 15);
+  await f.focus.execute({ kind: "start", id: "A" });
+  const round = f.focus.snapshot();
+  f.at(minute);
+  await complete(f, "other");
+  assert.deepEqual(f.focus.snapshot(), round);
+  const undo = await complete(f, "A");
+  assert.deepEqual(f.focus.snapshot(), { ...round, waitingSince: minute * 60_000 });
+  return { round, undo };
+}
+
+test("a short gap goes once to the next confirmed start, not the completed task", async () => {
+  const f = fixture();
+  const { round } = await waiting(f);
+  f.at(noon + 0.25);
+  await f.focus.observeTracker(async () => null);
+  f.at(noon + 59 / 60);
+  f.beforeStart(() => f.at(noon + 1.1)); // Readback after the deadline must not lose the tap.
+  const start = f.focus.execute({ kind: "start", id: "B" });
+  assert.equal(f.focus.execute({ kind: "start", id: "B" }), start);
+  assert.equal(await start, "ok");
+  await f.fireGrace();
+  assert.deepEqual(f.credits, [{ id: "B", date: "2026-11-20", duration: 59_000 }]);
+  assert.equal(f.refreshes(), 1);
+  assert.deepEqual(f.focus.snapshot(), round);
+  assert.equal(f.tracked(), "B");
+  assert.equal(f.calls().stops, 0);
+});
+
+test("undo does not resume; an explicit restart can credit the same task even if the POST times out", async () => {
+  const f = fixture();
+  const { round, undo } = await waiting(f);
+  f.at(noon + 0.1);
+  assert.equal(await f.focus.execute(undo), "ok");
+  assert.equal(f.tracked(), null);
+  f.timeoutOnAdd();
+  assert.equal(await f.focus.execute({ kind: "start", id: "A" }), "ok");
+  assert.equal(await f.focus.execute({ kind: "start", id: "B" }), "ok");
+  assert.deepEqual(f.focus.snapshot(), round);
+  assert.deepEqual(f.credits, [{ id: "A", date: "2026-11-20", duration: 6_000 }]);
+});
+
+test("a confirmed minute without work backdates the break and never stops SP", async () => {
+  const f = fixture();
+  await waiting(f);
+  f.at(noon + 0.99);
+  await f.fireGrace();
+  assert.equal(f.focus.snapshot().phase, "work");
+  f.at(noon + 1);
+  await f.fireGrace();
+  assert.deepEqual(f.focus.snapshot(), {
+    phase: "break",
+    startedAt: noon * 60_000,
+    endsAt: (noon + 5) * 60_000,
+  });
+  assert.equal(f.calls().stops, 0);
+  f.at(noon + 3);
+  await f.focus.execute({ kind: "start", id: "B" });
+  assert.equal(f.focus.snapshot().startedAt, (noon + 3) * 60_000);
+  assert.deepEqual(f.credits, []);
+});
+
+test("manual rest ends a gap immediately and cancels its deadline", async () => {
+  const f = fixture();
+  await waiting(f);
+  f.at(noon + 0.25);
+  assert.equal(await f.focus.execute({ kind: "pause" }), "ok");
+  assert.equal(f.focus.snapshot().phase, "break");
+  assert.equal(f.focus.snapshot().startedAt, (noon + 0.25) * 60_000);
+  f.at(noon + 0.5);
+  await f.focus.execute({ kind: "start", id: "B" });
+  f.at(noon + 1);
+  await f.fireGrace();
+  assert.equal(f.focus.snapshot().startedAt, (noon + 0.5) * 60_000);
+  assert.deepEqual(f.credits, []);
+});
+
+test("desktop starts keep a short round or start a new one at expiry without any SP writes", async () => {
+  for (const delay of [0.5, 1]) {
+    const f = fixture();
+    const { round } = await waiting(f);
+    f.at(noon + delay);
+    f.setExternalTask("remote");
+    if (delay < 1) await f.focus.observeTracker(async () => ({ id: "remote", title: "Remote" }));
+    else await f.fireGrace();
+    assert.equal(f.focus.snapshot().phase, "work");
+    assert.equal(
+      f.focus.snapshot().startedAt,
+      delay < 1 ? round.startedAt : (noon + delay) * 60_000,
+    );
+    assert.deepEqual(f.credits, []);
+    assert.deepEqual(f.calls(), { starts: 1, stops: 0, done: 2 });
+  }
+});
+
+test("an expired gap cannot be credited even before the delayed check runs", async () => {
+  const f = fixture();
+  await waiting(f);
+  f.at(noon + 1);
+  await f.focus.execute({ kind: "start", id: "B" });
+  assert.equal(f.focus.snapshot().startedAt, (noon + 1) * 60_000);
+  assert.deepEqual(f.credits, []);
+});
+
+test("lock, restart and midnight each disallow automatic gap credit", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "mira-gap-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = defaultFocusFile(dir);
+  for (const edge of ["lock", "restart", "midnight"]) {
+    const at = edge === "midnight" ? noon + 720 - 0.25 : noon;
+    let f = fixture(edge === "restart" ? await openFocusStore(file) : undefined);
+    await waiting(f, at);
+    if (edge === "lock") {
+      f.lock();
+      await f.focus.leave();
+      f.unlock();
+      await f.focus.returned();
+    } else if (edge === "restart") {
+      f = fixture(await openFocusStore(file));
+      assert.equal(f.focus.snapshot().waitingSince, at * 60_000);
+    }
+    f.at(at + 0.5);
+    assert.equal(await f.focus.execute({ kind: "start", id: "B" }), "ok");
+    assert.deepEqual(f.credits, []);
+    assert.equal(f.focus.snapshot().waitingSince, undefined);
+  }
+});
+
+test("the target is advisory and only an explicit pause stops active tracking", async () => {
   const f = fixture();
   assert.equal(await f.focus.execute({ kind: "start", id: "A" }), "ok");
   const before = f.focus.snapshot();

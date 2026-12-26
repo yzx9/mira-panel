@@ -383,6 +383,47 @@ test("a tracker poll starts focus as soon as a remote task appears between focus
   assert.equal(reads, 3);
 });
 
+test("rail-only reads notice a desktop stop; stale or failed tracker reads cannot start a break", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "mira-gap-hub-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  let offline = false;
+  let running = true;
+  const { hub } = await createPanelServices("test", fakeLock(), {
+    focusFile: join(dir, "focus.json"),
+    api: {
+      ...createTaskApi(async () => assert.fail("Unexpected SP write")),
+      async current() {
+        if (offline) throw new Error("offline");
+        return running ? { id: "desktop", title: "Desktop" } : null;
+      },
+    },
+  });
+  const rail = async () => payloadFor("today:focus-rail", await hub.get("focus"));
+  const work = await rail();
+  assert.equal(work.phase, "work");
+  running = false;
+  offline = true;
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(await rail(), work);
+  offline = false;
+  t.mock.timers.tick(60_000);
+  const waiting = { ...work, waitingSince: start + 120_000 };
+  assert.deepEqual(await rail(), waiting);
+  assert.deepEqual(payloadFor("today:focus", await hub.get("focus")), waiting);
+  offline = true;
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(await rail(), waiting);
+  offline = false;
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(await rail(), {
+    phase: "break",
+    startedAt: waiting.waitingSince,
+    endsAt: waiting.waitingSince + 300_000,
+  });
+});
+
 const timedTask: TodayTask = {
   id: "task",
   title: "Scheduled task",

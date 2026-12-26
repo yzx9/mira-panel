@@ -178,11 +178,13 @@ function projectImpl(topic: TopicId, s: AnySourceState, locked: boolean): TopicP
       return { ...health, current: (s.payload as CurrentTask | null) ?? null };
     case "today:focus":
     case "today:focus-rail": {
-      const { phase, startedAt, endsAt, review } = (s.payload as FocusState | null) ?? IDLE_FOCUS;
+      const { phase, startedAt, endsAt, waitingSince, review } =
+        (s.payload as FocusState | null) ?? IDLE_FOCUS;
       return {
         phase,
         startedAt,
         endsAt,
+        ...(waitingSince !== undefined && { waitingSince }),
         ...(!locked &&
           review && {
             review: {
@@ -641,7 +643,16 @@ export async function createPanelServices(
   lockView: LockView,
   { api = taskApi, focusFile }: { api?: TaskApi; focusFile?: string } = {},
 ) {
+  async function pollCurrent() {
+    const previous = hub.peek("tracker");
+    const sample = await hub.get("tracker");
+    // An empty sample from before the deadline cannot confirm an automatic break.
+    if (!sample.ok || sample.stale || (sample === previous && sample.payload === null))
+      return undefined;
+    return payloadFor("today:tracker", sample).current;
+  }
   const focus = createFocus({
+    pollCurrent,
     store: await openFocusStore(focusFile),
     api,
     lastCurrent: () => (hub.peek("tracker")?.payload as CurrentTask | null) ?? null,
@@ -739,10 +750,9 @@ export async function createPanelServices(
         intervalMs: 15_000,
         lockedIntervalMs: 10 * MIN,
         async fetch() {
-          // The tracker can see an external start between focus ticks. Share the
-          // actual read so adoption is guarded across it and never re-queries SP.
+          // Share the read with focus so a desktop start or stop is noticed between focus ticks.
           const current = api.current();
-          await focus.adoptActiveRound(() => current, { publish: true });
+          await focus.observeTracker(() => current, { publish: true });
           return current;
         },
         empty: () => null,
@@ -753,10 +763,7 @@ export async function createPanelServices(
         async fetch() {
           // Also runs for the unlocked rail; the tracker poll is still
           // floor-gated, and task details never reach the rail projection.
-          await focus.adoptActiveRound(async () => {
-            const tracker = payloadFor("today:tracker", await hub.get("tracker"));
-            return tracker.ok && !tracker.stale ? tracker.current : null;
-          });
+          await focus.observeTracker(pollCurrent);
           return focus.snapshot();
         },
         empty: () => IDLE_FOCUS,

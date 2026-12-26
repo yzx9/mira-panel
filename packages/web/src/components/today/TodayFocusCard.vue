@@ -52,7 +52,9 @@ const trackerLabel = computed(() =>
     ? "计时状态未确认"
     : props.tracker.current
       ? "正在计时"
-      : "未在计时",
+      : props.focus.waitingSince !== undefined
+        ? "等待下一项"
+        : "未在计时",
 );
 
 function updateSchedule(kind: "snooze" | "clear-time"): void {

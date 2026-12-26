@@ -10,6 +10,7 @@ import { DispatchCancelled, TaskApiError, type TaskApi } from "./data/superProdu
 import { MAX_DAY_MS, type FocusReview, type FocusSnapshot } from "./focusStore.ts";
 
 const LOCK_GRACE_MS = 3 * 60_000;
+const SWITCH_GRACE_MS = 60_000;
 type Deferred = () => Promise<void>;
 type Absence = {
   since: number;
@@ -77,6 +78,7 @@ interface FocusDeps {
     mayDispatch: () => boolean,
   ) => Promise<ActionResult>;
   readCurrent: () => Promise<CurrentTask | null>;
+  pollCurrent?: () => Promise<CurrentTask | null | undefined>;
   lastCurrent?: () => CurrentTask | null;
   refreshList: (id: string, expectPresent: boolean) => Promise<boolean>;
   refreshEffort: () => Promise<void>;
@@ -101,22 +103,60 @@ export function createFocus(deps: FocusDeps) {
   let away: Absence | undefined;
   const schedule = deps.schedule ?? defer;
 
-  function update(next: FocusSnapshot) {
+  // Only a gap observed in this unlocked session can authorize an additive write.
+  let gapSession: number | undefined;
+  let cancelGap: (() => void) | undefined;
+
+  function armGap(since: number) {
+    cancelGap = schedule(
+      async () => {
+        await pending?.result;
+        if (state.waitingSince !== since) return;
+        // A missed or failed poll leaves the clock frozen until the next good sample.
+        await observeTracker(deps.pollCurrent ?? deps.readCurrent, { publish: true });
+      },
+      Math.max(0, since + SWITCH_GRACE_MS - now()),
+    );
+  }
+  if (state.waitingSince !== undefined) armGap(state.waitingSince);
+
+  function update(next: FocusSnapshot, publish = true) {
+    if (state === next) return;
+    if (state.waitingSince !== next.waitingSince) {
+      cancelGap?.();
+      gapSession = undefined;
+      if (next.waitingSince !== undefined) {
+        gapSession = unlockVersion;
+        armGap(next.waitingSince);
+      }
+    }
     state = next;
-    deps.publish();
+    if (publish) deps.publish();
   }
 
-  function set(phase: FocusState["phase"], duration?: number, publish = true) {
+  function phaseSnapshot(phase: FocusState["phase"], duration?: number, at = now()): FocusSnapshot {
     // The target is display-only: neither it nor a refresh may change SP tracking.
-    const startedAt = duration === undefined ? null : now();
-    const endsAt = startedAt === null ? null : startedAt + duration!;
-    const next = { ...state, phase, startedAt, endsAt };
-    if (publish) update(next);
-    else state = next;
+    const { waitingSince: _, ...rest } = state;
+    return {
+      ...rest,
+      phase,
+      startedAt: duration === undefined ? null : at,
+      endsAt: duration === undefined ? null : at + duration,
+    };
   }
 
-  function canAdoptActiveRound(): boolean {
-    return !deps.locked() && !away && !pending && state.phase !== "work";
+  function trackerSnapshot(active: CurrentTask | null, at: number): FocusSnapshot {
+    const { waitingSince, ...round } = state;
+    if (active) {
+      if (state.phase === "work" && waitingSince === undefined) return state;
+      if (waitingSince !== undefined && at < waitingSince + SWITCH_GRACE_MS) return round;
+      // SP has no session timestamp. A new round starts at the first confirmed observation.
+      return phaseSnapshot("work", deps.workMs ?? FOCUS_WORK_MS, at);
+    }
+    if (state.phase !== "work") return state;
+    if (waitingSince === undefined) return { ...state, waitingSince: at };
+    if (at < waitingSince + SWITCH_GRACE_MS) return state;
+    return phaseSnapshot("break", deps.breakMs ?? FOCUS_BREAK_MS, waitingSince);
   }
 
   async function save(): Promise<boolean> {
@@ -219,7 +259,7 @@ export function createFocus(deps: FocusDeps) {
     if (!mayDispatch() || active === undefined) return "credited-resume-unconfirmed";
     if (active) {
       if (active.id !== credit.taskId) return "credited-resume-unconfirmed";
-      if (state.phase !== "work") set("work", deps.workMs ?? FOCUS_WORK_MS);
+      update(trackerSnapshot(active, now()));
       return "ok";
     }
     const resumed = await track({ kind: "start", id: credit.taskId }, mayDispatch);
@@ -264,7 +304,12 @@ export function createFocus(deps: FocusDeps) {
     }
     const [confirmed] = await Promise.all([
       deps.refreshList(id, false),
-      deps.readCurrent().catch(() => null),
+      deps.readCurrent().then(
+        (active) => {
+          if (unlocked()) update(trackerSnapshot(active, now()));
+        },
+        () => undefined,
+      ),
     ]);
     if (!confirmed) return "refresh-failed";
     if (doneOn === null || !unlocked()) return "ok";
@@ -278,20 +323,29 @@ export function createFocus(deps: FocusDeps) {
   ): Promise<ActionResult> {
     if (deps.locked()) return "locked";
     if (action.kind === "review") return resolveReview(action);
+    const session = unlockVersion;
+    const unlocked = () => !deps.locked() && session === unlockVersion;
+    const requestedAt = now();
     if ("id" in action && !(await deps.canSelect(action.id))) return "unavailable";
-    if (action.kind === "pause" && state.phase === "break") {
+    if (action.kind === "pause" && (state.phase === "break" || state.waitingSince !== undefined)) {
       try {
-        if (!(await deps.readCurrent())) return "ok";
+        if (!(await deps.readCurrent())) {
+          if (!unlocked()) return "locked";
+          if (state.phase !== "break")
+            update(phaseSnapshot("break", deps.breakMs ?? FOCUS_BREAK_MS));
+          return "ok";
+        }
       } catch {
         return "unavailable";
       }
     }
-    return track(action, () => !deps.locked());
+    return track(action, unlocked, requestedAt);
   }
 
   async function track(
     action: Extract<TaskAction, { kind: "start" | "pause" }>,
     mayDispatch: () => boolean,
+    requestedAt?: number,
   ): Promise<ActionResult> {
     if (!mayDispatch()) return "locked";
     try {
@@ -300,7 +354,7 @@ export function createFocus(deps: FocusDeps) {
     } catch (err) {
       if (err instanceof DispatchCancelled) return "locked";
       if (!(err instanceof TaskApiError) || err.uncertain) {
-        set("uncertain");
+        update(phaseSnapshot("uncertain"));
         await deps.readCurrent().catch(() => null);
         return "uncertain";
       }
@@ -314,17 +368,39 @@ export function createFocus(deps: FocusDeps) {
         current &&
         (current.id === action.id || current.parentId === action.id)
       ) {
-        if (state.phase !== "work") set("work", deps.workMs ?? FOCUS_WORK_MS);
+        const since = state.waitingSince;
+        const canCredit = gapSession === unlockVersion;
+        const at = since !== undefined && requestedAt !== undefined ? requestedAt : now();
+        update(trackerSnapshot(current, at));
+        // SP may start a child of the selected task. Only credit the confirmed
+        // tracker, never a desktop observation or an automatic lock-review resume.
+        if (
+          canCredit &&
+          requestedAt !== undefined &&
+          since !== undefined &&
+          at > since &&
+          at - since < SWITCH_GRACE_MS &&
+          localDay(since) === localDay(at) &&
+          mayDispatch()
+        ) {
+          try {
+            await deps.api.addTime(current.id, localDay(at), at - since, mayDispatch);
+            void deps.refreshEffort().catch(() => undefined);
+          } catch {
+            // The start succeeded. Never retry an additive POST with an uncertain result.
+            console.warn("[mira-panel] Cannot confirm task switch credit");
+          }
+        }
         return "ok";
       }
       if (action.kind === "pause" && !current) {
-        set("break", deps.breakMs ?? FOCUS_BREAK_MS);
+        update(phaseSnapshot("break", deps.breakMs ?? FOCUS_BREAK_MS));
         return "ok";
       }
     } catch {
       // Acknowledged writes may have landed even if their readback failed.
     }
-    set("uncertain");
+    update(phaseSnapshot("uncertain"));
     return "refresh-failed";
   }
 
@@ -393,6 +469,26 @@ export function createFocus(deps: FocusDeps) {
     return "ok";
   }
 
+  async function observeTracker(
+    readTracker: () => Promise<CurrentTask | null | undefined>,
+    { publish = false } = {},
+  ): Promise<void> {
+    if (deps.locked() || away || pending) return;
+    const version = operationVersion;
+    const session = unlockVersion;
+    const active = await readTracker();
+    const valid = () => !deps.locked() && !away && session === unlockVersion;
+    // An unavailable tracker is not an empty tracker. Discard reads spanning a write or lock.
+    if (active === undefined || version !== operationVersion || !valid()) return;
+    const next = trackerSnapshot(active, now());
+    if (next === state) return;
+    await run("observe", async () => {
+      if (!valid()) return "locked";
+      update(next, publish);
+      return "ok";
+    });
+  }
+
   return {
     snapshot(): FocusState {
       const { reviews, ...clock } = state;
@@ -407,38 +503,14 @@ export function createFocus(deps: FocusDeps) {
         },
       };
     },
-    async adoptActiveRound(
-      readTracker: () => Promise<CurrentTask | null>,
-      { publish = false } = {},
-    ): Promise<void> {
-      if (!canAdoptActiveRound()) return;
-      const version = operationVersion;
-      const session = unlockVersion;
-      const active = await readTracker();
-      // Don't apply an observation across an explicit pause, start or lock.
-      if (
-        !active ||
-        version !== operationVersion ||
-        session !== unlockVersion ||
-        !canAdoptActiveRound()
-      )
-        return;
-      await run("adopt", async () => {
-        if (deps.locked()) return "locked";
-        // SP provides no session start timestamp. Start the local clock at
-        // observation, not at an invented time based on cumulative task totals.
-        // A focus read already publishes its result; a tracker read needs to notify focus subscribers.
-        set("work", deps.workMs ?? FOCUS_WORK_MS, publish);
-        return "ok";
-      });
-    },
+    observeTracker,
     execute(action: TaskAction): Promise<ActionResult> {
       if (deps.locked()) return Promise.resolve("locked");
       if (action.kind === "done" || action.kind === "undo-done") {
         // Joining another request would hand its private receipt to a second page.
         if (pending) return Promise.resolve("busy");
         const version = unlockVersion;
-        return run(action.kind, () => completion(action, version), false);
+        return run(action.kind, () => completion(action, version));
       }
       if ("scheduledAt" in action) {
         const key = `${action.kind}:${action.id}:${action.scheduledAt}`;

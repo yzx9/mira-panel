@@ -67,9 +67,11 @@ export function focusReadout(focus: FocusState, now: number) {
       ? focus.endsAt - focus.startedAt
       : FOCUS_WORK_MS;
   const elapsed =
-    focus.startedAt === null ? 0 : Math.floor(Math.max(0, now - focus.startedAt) / 60_000);
+    focus.startedAt === null
+      ? 0
+      : Math.floor(Math.max(0, (focus.waitingSince ?? now) - focus.startedAt) / 60_000);
   const label = focus.phase === "work" ? "已专注" : focus.phase === "break" ? "已休息" : "番茄钟";
-  const reached = focus.endsAt !== null && now >= focus.endsAt;
+  const reached = focus.waitingSince === undefined && focus.endsAt !== null && now >= focus.endsAt;
   const advice = !reached
     ? null
     : focus.phase === "work"

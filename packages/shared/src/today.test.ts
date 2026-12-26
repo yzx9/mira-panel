@@ -216,6 +216,13 @@ test("focus and break targets remind without capping elapsed time", () => {
     label: "已专注",
     advice: null,
   });
+  const waiting = { ...work, waitingSince: work.endsAt - 1 };
+  assert.deepEqual(focusReadout(waiting, work.endsAt + minute), {
+    elapsed: 24,
+    target: 25,
+    label: "已专注",
+    advice: null,
+  });
   assert.equal(focusReadout(work, work.endsAt).advice, "建议休息");
   assert.equal(focusReadout(work, now + 27 * 60_000).elapsed, 27);
   const rest = { phase: "break" as const, startedAt: now, endsAt: now + 5 * 60_000 };
